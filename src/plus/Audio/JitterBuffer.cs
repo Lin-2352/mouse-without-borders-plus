@@ -4,7 +4,8 @@ public interface IClock { double NowMs { get; } }
 
 public sealed class SystemClock : IClock
 {
-    public double NowMs => Environment.TickCount64;
+    // Stopwatch has sub-ms resolution; TickCount64 steps ~15.6 ms on Windows and would read as fake jitter.
+    public double NowMs => System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 }
 
 public enum PullKind
@@ -90,6 +91,7 @@ public sealed class JitterBuffer
             {
                 Underruns++;
                 _playing = false; // re-prime on next arrival
+                _haveLast = false; // a silence gap is not jitter; do not let it pin the estimate at the cap
                 return new(PullKind.Empty);
             }
             ulong seq = _next++;

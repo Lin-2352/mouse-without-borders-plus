@@ -173,6 +173,27 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task PerIpCap_RejectsExcessConnectionsWith429()
+    {
+        await using var s = await TestServer.StartAsync(0, "--Relay:MaxConnectionsPerIp=2");
+        using var a = await s.ConnectRawAsync(NewRoom());
+        using var b = await s.ConnectRawAsync(NewRoom());
+        var ex = await Assert.ThrowsAsync<WebSocketException>(() => s.ConnectRawAsync(NewRoom()));
+        Assert.Contains("429", ex.Message);
+    }
+
+    [Fact]
+    public async Task RoomId_NeverAppearsInServerLogs_EvenAsPrefix()
+    {
+        await using var s = await TestServer.StartAsync();
+        var room = NewRoom();
+        using (var a = await s.ConnectRawAsync(room)) { await Task.Delay(200); }
+        await Task.Delay(300);
+        Assert.NotEmpty(s.Logs.Lines);
+        Assert.DoesNotContain(s.Logs.Lines, l => l.Contains(room[..6], StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Payload_NeverAppearsInServerLogs()
     {
         await using var s = await TestServer.StartAsync();

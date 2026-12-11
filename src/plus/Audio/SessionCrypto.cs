@@ -9,8 +9,16 @@ public enum OpenResult { Ok, Malformed, Replay, AuthFailed }
 public static class SessionKeys
 {
     static readonly byte[] InfoPrefix = Encoding.ASCII.GetBytes("mwbplus-audio-v1");
+    static readonly byte[] KdfSalt = Encoding.ASCII.GetBytes("mwbplus-kdf-v1");
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<byte[]>> Masters = new();
 
-    /// <summary>HKDF-SHA256(ikm = UTF-8 shared key, info = prefix||sender||receiver||dir||saltA||saltB) -> 32-byte AES key.
+    /// <summary>PBKDF2-HMAC-SHA512(key, "mwbplus-kdf-v1", 100000, 32). The security key is a human-typed password, so plain HKDF would
+    /// let an eavesdropper guess it offline at hash speed; stretching makes each guess cost 100k iterations (upstream MWB also uses
+    /// PBKDF2-SHA512 100k). Cached per process: sessions derive several keys and must not pay this per call or per frame.</summary>
+    static byte[] Master(string securityKey) => Masters.GetOrAdd(securityKey, k => new Lazy<byte[]>(() =>
+        Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(k), KdfSalt, 100_000, HashAlgorithmName.SHA512, 32))).Value;
+
+    /// <summary>HKDF-SHA256(ikm = stretched master of the UTF-8 shared key, info = prefix||sender||receiver||dir||saltA||saltB) -> 32-byte AES key.
     /// saltA is the initiator's salt, saltB the responder's, so both peers derive identical keys.</summary>
     public static byte[] Derive(string securityKey, uint senderId, uint receiverId, byte direction, byte[] saltA, byte[] saltB)
     {
@@ -25,7 +33,7 @@ public static class SessionKeys
         info[o + 8] = direction;
         saltA.CopyTo(info, o + 9);
         saltB.CopyTo(info, o + 25);
-        return HKDF.DeriveKey(HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(securityKey), 32, salt: null, info: info);
+        return HKDF.DeriveKey(HashAlgorithmName.SHA256, Master(securityKey), 32, salt: null, info: info);
     }
 }
 

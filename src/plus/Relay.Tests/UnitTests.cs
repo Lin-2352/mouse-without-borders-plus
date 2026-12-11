@@ -10,14 +10,16 @@ public class RoomIdTests
     [Fact]
     public void Derive_MatchesRfc5869HkdfSha256()
     {
-        var ikm = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+        var key = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+        // Key stretching (deliberate change): ikm is now the PBKDF2-HMAC-SHA512 master, not the raw key.
+        var ikm = Rfc2898DeriveBytes.Pbkdf2(key, Encoding.ASCII.GetBytes("mwbplus-kdf-v1"), 100_000, HashAlgorithmName.SHA512, 32);
         // Independent HKDF: salt = 32 zero bytes, one output block T1 = HMAC(PRK, info || 0x01).
         var prk = HMACSHA256.HashData(new byte[32], ikm);
         var t1 = HMACSHA256.HashData(prk, Encoding.ASCII.GetBytes("mwbplus-room-v1").Append((byte)1).ToArray());
         var expected = Convert.ToBase64String(t1).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-        Assert.Equal(expected, RoomId.Derive(ikm));
-        Assert.NotEqual(Convert.ToBase64String(SHA256.HashData(ikm)).TrimEnd('='), RoomId.Derive(ikm));
+        Assert.Equal(expected, RoomId.Derive(key));
+        Assert.NotEqual(Convert.ToBase64String(SHA256.HashData(key)).TrimEnd('='), RoomId.Derive(key));
     }
 
     [Fact]
@@ -27,6 +29,27 @@ public class RoomIdTests
         Assert.Equal(43, a.Length);
         Assert.True(RoomId.IsValid(a));
         Assert.NotEqual(a, RoomId.Derive(new byte[] { 1, 2, 4 }));
+    }
+
+    [Fact]
+    public void Derive_StretchedMasterIsCached()
+    {
+        var key = new byte[] { 9, 8, 7 };
+        var first = RoomId.Derive(key); // pays the 100k iterations once
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 1000; i++) Assert.Equal(first, RoomId.Derive(key));
+        Assert.True(sw.ElapsedMilliseconds < 1500, $"{sw.ElapsedMilliseconds} ms for 1000 derivations");
+    }
+
+    [Fact]
+    public void PerIpCap_AcquireReleaseAreCounted()
+    {
+        var reg = new RoomRegistry(new RelayOptions { MaxConnectionsPerIp = 2 });
+        Assert.True(reg.TryAcquireIp("1.1.1.1")); Assert.True(reg.TryAcquireIp("1.1.1.1"));
+        Assert.False(reg.TryAcquireIp("1.1.1.1"));
+        Assert.True(reg.TryAcquireIp("2.2.2.2"));
+        reg.ReleaseIp("1.1.1.1");
+        Assert.True(reg.TryAcquireIp("1.1.1.1"));
     }
 
     [Fact]

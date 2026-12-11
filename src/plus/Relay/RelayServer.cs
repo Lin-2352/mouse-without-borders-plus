@@ -56,6 +56,27 @@ public sealed class RoomRegistry(RelayOptions options)
 {
     readonly object _gate = new();
     readonly Dictionary<string, Peer?[]> _rooms = new(StringComparer.Ordinal);
+    readonly Dictionary<string, int> _perIp = new(StringComparer.Ordinal);
+
+    public bool TryAcquireIp(string ip)
+    {
+        lock (_gate)
+        {
+            _perIp.TryGetValue(ip, out var n);
+            if (n >= options.MaxConnectionsPerIp) return false;
+            _perIp[ip] = n + 1;
+            return true;
+        }
+    }
+
+    public void ReleaseIp(string ip)
+    {
+        lock (_gate)
+        {
+            if (!_perIp.TryGetValue(ip, out var n)) return;
+            if (n <= 1) _perIp.Remove(ip); else _perIp[ip] = n - 1;
+        }
+    }
 
     /// <summary>Returns 0 when joined, else the HTTP status to reject with (409 room full, 503 server full).</summary>
     public int TryJoin(string room, Peer peer)
@@ -120,12 +141,14 @@ public static class RelayEndpoint
         var room = ctx.Request.Query["room"].ToString();
         if (!RoomId.IsValid(room)) { ctx.Response.StatusCode = StatusCodes.Status400BadRequest; return; }
 
+        var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        if (!rooms.TryAcquireIp(ip)) { log.LogInformation("Rejected join: per-IP connection cap"); ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests; return; }
         var peer = new Peer();
         var rejected = rooms.TryJoin(room, peer);
-        var tag = room[..6]; // short prefix only; the full id derives from a shared secret
         if (rejected != 0)
         {
-            log.LogInformation("Rejected join to room {Room}: {Status}", tag, rejected);
+            rooms.ReleaseIp(ip);
+            log.LogInformation("Rejected join: {Status}", rejected);
             ctx.Response.StatusCode = rejected;
             return;
         }
@@ -133,7 +156,7 @@ public static class RelayEndpoint
         try
         {
             var ws = peer.Socket = await ctx.WebSockets.AcceptWebSocketAsync();
-            log.LogInformation("Peer joined room {Room}", tag);
+            log.LogInformation("Peer joined a room");
             var other = rooms.MarkReady(room, peer);
             if (other is not null)
             {
@@ -145,7 +168,8 @@ public static class RelayEndpoint
         finally
         {
             var remaining = rooms.Leave(room, peer);
-            log.LogInformation("Peer left room {Room}", tag);
+            rooms.ReleaseIp(ip);
+            log.LogInformation("Peer left a room");
             if (remaining is not null) await remaining.TrySendAsync(WebSocketMessageType.Text, Left, opt.SendTimeout, log);
             peer.Socket?.Dispose();
         }

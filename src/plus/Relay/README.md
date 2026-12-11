@@ -29,6 +29,7 @@ Section `Relay`, set in appsettings.json, environment variables (`Relay__MaxFram
 | --- | --- | --- |
 | MaxFrameBytes | 65536 | Largest accepted message |
 | MaxRooms | 1000 | Concurrent rooms |
+| MaxConnectionsPerIp | 20 | Concurrent connections per remote IP (429 beyond; behind a proxy this is the proxy's IP) |
 | RatePerSecond | 500 | Token bucket refill per connection (every message counts, including `ping`) |
 | Burst | 1000 | Token bucket size |
 | IdleTimeout | 00:02:00 | Close a connection that sends nothing for this long |

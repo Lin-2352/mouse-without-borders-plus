@@ -113,4 +113,15 @@ public class JitterBufferTests
         { c.Advance(rng.Next(0, 40)); j.Push((ulong)i, P(i)); j.Pull(); }
         Assert.InRange(j.TargetMs, 20.5, 40);
     }
+
+    [Fact]
+    public void SilenceGapDoesNotPinJitterEstimateAtTheCap()
+    {
+        var c = new FakeClock(); var j = new JitterBuffer(c);
+        j.Push(0, P(0)); c.Advance(25);
+        j.Pull(); j.Pull();                 // packet, then underrun: re-prime
+        c.Advance(5000);                    // loopback silence
+        j.Push(1, P(1));
+        Assert.Equal(20, j.TargetMs, 1);
+    }
 }

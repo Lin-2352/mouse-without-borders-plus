@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace MwbPlus.Audio;
 
 /// <summary>Source of 10 ms, 48 kHz, stereo, interleaved 16-bit frames (960 shorts).</summary>
@@ -133,12 +135,9 @@ public sealed class AudioSession : IDisposable
         Interlocked.Increment(ref FramesPlayed);
     }
 
-    /// <summary>Drives Tick() on a 10 ms timer until cancelled.</summary>
-    public async Task RunPlayoutAsync(CancellationToken ct)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(AudioFormat.FrameMs));
-        while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false)) Tick();
-    }
+    /// <summary>Drives Tick() once per elapsed 10 ms frame (Stopwatch based) until cancelled.</summary>
+    public Task RunPlayoutAsync(CancellationToken ct) =>
+        PlayoutScheduler.RunAsync(Tick, Stopwatch.GetTimestamp, Stopwatch.Frequency, (ms, c) => Task.Delay(ms, c), ct);
 
     public void Dispose()
     {

@@ -181,4 +181,25 @@ public class CryptoAndFrameTests
         var bad = (byte[])wire.Clone(); bad[0] ^= 0xFF;
         Assert.False(Handshake.TryParse(bad, out _));
     }
+
+    [Fact]
+    public void SessionKeyIsHkdfOfPbkdf2MasterAndDeterministic()
+    {
+        var master = Rfc2898DeriveBytes.Pbkdf2(System.Text.Encoding.UTF8.GetBytes(Key), System.Text.Encoding.ASCII.GetBytes("mwbplus-kdf-v1"),
+            100_000, HashAlgorithmName.SHA512, 32);
+        var info = new List<byte>(System.Text.Encoding.ASCII.GetBytes("mwbplus-audio-v1"));
+        info.AddRange(new byte[] { 0, 0, 0, 1, 0, 0, 0, 2, 0 }); info.AddRange(SaltA); info.AddRange(SaltB);
+        var expected = HKDF.DeriveKey(HashAlgorithmName.SHA256, master, 32, salt: null, info: info.ToArray());
+        Assert.Equal(expected, SessionKeys.Derive(Key, 1, 2, 0, SaltA, SaltB));
+        Assert.Equal(expected, SessionKeys.Derive(Key, 1, 2, 0, SaltA, SaltB));
+    }
+
+    [Fact]
+    public void StretchedMasterIsCachedNotRecomputedPerCall()
+    {
+        SessionKeys.Derive(Key, 1, 2, 0, SaltA, SaltB); // warm: pays the 100k iterations once
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 1000; i++) SessionKeys.Derive(Key, 1, 2, 0, SaltA, SaltB);
+        Assert.True(sw.ElapsedMilliseconds < 1500, $"{sw.ElapsedMilliseconds} ms for 1000 derivations");
+    }
 }
