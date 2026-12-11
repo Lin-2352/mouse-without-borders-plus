@@ -698,7 +698,7 @@ namespace Microsoft.PowerToys.Settings.UI.Library.Utilities
             private static extern bool QueryFullProcessImageName(
                 SafeProcessHandle process,
                 uint flags,
-                char[] exeName,
+                [In, Out] char[] exeName,
                 ref uint size);
 
             [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]

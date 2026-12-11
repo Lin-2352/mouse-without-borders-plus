@@ -1,6 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <Import Project="$(RepoRoot)src\Common.Dotnet.CsWinRT.props" />
-  <Import Project="$(RepoRoot)src\Common.SelfContained.props" />
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -12,6 +10,6 @@
   <ItemGroup>
     <Compile Include="..\..\App\Class\ClipboardHelperIpc.cs" Link="ClipboardHelperIpc.cs" />
     <PackageReference Include="StreamJsonRpc" />
-    <ProjectReference Include="..\..\..\..\settings-ui\Settings.UI.Library\Settings.UI.Library.csproj" />
+    <ProjectReference Include="..\..\..\..\shim\PowerToysShim\PowerToysShim.csproj" />
   </ItemGroup>
 </Project>
