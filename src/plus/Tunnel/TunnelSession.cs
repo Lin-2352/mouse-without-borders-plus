@@ -25,7 +25,7 @@ public sealed record TunnelOptions(string Key, IPAddress ListenAddress, IPAddres
 /// FrameType.Control frames. Even stream ids belong to the handshake initiator, odd ids to the responder.</summary>
 public sealed class TunnelSession : IAsyncDisposable
 {
-    const int AuthFailLimit = 3, LoggedBadFrames = 20;
+    const int AuthFailLimit = 3, LoggedBadFrames = 20, MaxPendingResets = 256;
     readonly TunnelOptions _o;
     readonly FrameSealer _sealer;
     readonly FrameOpener _opener;
@@ -40,6 +40,8 @@ public sealed class TunnelSession : IAsyncDisposable
     readonly Task _writer, _ready;
     readonly uint _peerParity;
     long _nextLocal, _lastPeer = -1;
+    long _lastReadyReplyTs = -1;  // Stopwatch timestamp of the last Ready(true) reply
+    int _queued, _pendingResets;  // frames in _out; Resets in _out
     volatile bool _verified;
     string? _fault;
 
@@ -49,6 +51,7 @@ public sealed class TunnelSession : IAsyncDisposable
     public bool Faulted => Volatile.Read(ref _fault) != null;
     public string? FaultReason => Volatile.Read(ref _fault);
     public int ActiveStreams => _streams.Count;
+    public int QueuedFrames => Volatile.Read(ref _queued);
 
     public TunnelSession(TunnelOptions options, HandshakeResult hs, Func<ReadOnlyMemory<byte>, CancellationToken, Task> send, Action<string> log)
     {
@@ -72,7 +75,17 @@ public sealed class TunnelSession : IAsyncDisposable
 
     // ---- outbound ----
 
-    void Enqueue(byte[] mux) => _out.Writer.TryWrite(mux); // false only once the session is ending; frames then have nowhere to go
+    void Enqueue(byte[] mux)
+    {
+        bool reset = mux[0] == (byte)MuxOp.Reset;
+        Interlocked.Increment(ref _queued);
+        if (reset) Interlocked.Increment(ref _pendingResets);
+        if (!_out.Writer.TryWrite(mux)) // false only once the session is ending; frames then have nowhere to go
+        {
+            Interlocked.Decrement(ref _queued);
+            if (reset) Interlocked.Decrement(ref _pendingResets);
+        }
+    }
 
     async Task WriterLoopAsync()
     {
@@ -81,6 +94,8 @@ public sealed class TunnelSession : IAsyncDisposable
         {
             await foreach (var p in _out.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
             {
+                Interlocked.Decrement(ref _queued);
+                if (p[0] == (byte)MuxOp.Reset) Interlocked.Decrement(ref _pendingResets);
                 while (!bucket.TryTake()) await Task.Delay(2, _cts.Token).ConfigureAwait(false);
                 await _send(_sealer.Seal(FrameType.Control, 0, p), _cts.Token).ConfigureAwait(false);
             }
@@ -139,7 +154,7 @@ public sealed class TunnelSession : IAsyncDisposable
         switch (m.Op)
         {
             case MuxOp.Ready:
-                if (m.Value == 0) Enqueue(Mux.Ready(true));
+                if (m.Value == 0 && ReadyReplyDue()) Enqueue(Mux.Ready(true));
                 return;
             case MuxOp.Open:
                 OnPeerOpen(m.StreamId, (int)m.Value);
@@ -175,6 +190,14 @@ public sealed class TunnelSession : IAsyncDisposable
         }
     }
 
+    /// <summary>At most one Ready reply per ReadyInterval, so a peer repeating Ready(0) cannot grow the send queue.</summary>
+    bool ReadyReplyDue()
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp(), last = Interlocked.Read(ref _lastReadyReplyTs);
+        return (last < 0 || System.Diagnostics.Stopwatch.GetElapsedTime(last, now) >= _o.ReadyInterval)
+            && Interlocked.CompareExchange(ref _lastReadyReplyTs, now, last) == last;
+    }
+
     bool IsPastId(uint id) => (id & 1) == _peerParity ? id <= Interlocked.Read(ref _lastPeer) : id < Interlocked.Read(ref _nextLocal);
 
     void Bad(string what)
@@ -208,6 +231,7 @@ public sealed class TunnelSession : IAsyncDisposable
     {
         Interlocked.Increment(ref Refused);
         _log(why);
+        if (Volatile.Read(ref _pendingResets) >= MaxPendingResets) { Bad($"refusal of stream {id} not answered: too many Resets already queued"); return; }
         Enqueue(Mux.Reset(id));
     }
 

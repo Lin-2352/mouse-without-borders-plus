@@ -78,6 +78,25 @@ public class SessionFuzzTests
         Assert.Contains("AUTH-FAIL", s.FaultReason);
     }
 
+    [Fact]
+    public async Task AuthenticPeerFloodOfReadyZeroAndRefusedOpensCannotGrowTheSendQueue()
+    {
+        var o = Rig.Options("127.0.0.2", [1]) with { SendRatePerSecond = 1, SendBurst = 1 }; // writer far slower than the flood
+        await using var s = new TunnelSession(o, new HandshakeResult(SaltA, SaltB, true), (_, _) => Task.CompletedTask, _ => { });
+        var (peerSeal, peerOpen) = TunnelSession.CreateCrypto(Rig.Key, new HandshakeResult(SaltB, SaltA, false));
+        using var _1 = peerSeal; using var _2 = peerOpen;
+        s.Process(peerSeal.Seal(FrameType.Control, 0, Mux.Ready(false)));
+        Assert.True(s.Verified);
+
+        for (uint i = 0; i < 5000; i++)
+        {
+            s.Process(peerSeal.Seal(FrameType.Control, 0, Mux.Ready(false)));
+            s.Process(peerSeal.Seal(FrameType.Control, 0, Mux.Open(2 * i + 1, 2))); // port 2 is not offered: refused with a Reset
+        }
+        Assert.False(s.Faulted);
+        Assert.True(s.QueuedFrames < 400, $"queued={s.QueuedFrames}");
+    }
+
     static byte[] Bytes(Random r, int n) { var b = new byte[n]; r.NextBytes(b); return b; }
     static byte[] Flip(Random r, byte[] b) { b[r.Next(b.Length)] ^= (byte)(1 << r.Next(8)); return b; }
 }

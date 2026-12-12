@@ -147,7 +147,18 @@ impl Drop for Session {
         self.reg.release_ip(self.ip);
         tracing::info!("Peer left a room");
         if let Some(r) = remaining {
-            let _ = r.tx.try_send(Out::Left);
+            // A full queue must not lose the notice (the C# relay waits up to the send timeout too); without a runtime, best effort.
+            let timeout = self.reg.opts.send_timeout;
+            match tokio::runtime::Handle::try_current() {
+                Ok(h) => {
+                    h.spawn(async move {
+                        let _ = r.tx.send_timeout(Out::Left, timeout).await;
+                    });
+                }
+                Err(_) => {
+                    let _ = r.tx.try_send(Out::Left);
+                }
+            }
         }
     }
 }
@@ -313,4 +324,55 @@ async fn close(ws: &mut WebSocket, code: u16, reason: &'static str) {
         while let Some(Ok(_)) = ws.recv().await {}
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer() -> (Arc<Peer>, mpsc::Receiver<Out>) {
+        let (tx, rx) = mpsc::channel(QUEUE);
+        let p = Arc::new(Peer {
+            tx,
+            ready: AtomicBool::new(false),
+            kick: Notify::new(),
+        });
+        (p, rx)
+    }
+
+    #[tokio::test]
+    async fn left_notice_survives_a_full_survivor_queue() {
+        let reg = Arc::new(Registry {
+            opts: RelayOptions::default(),
+            inner: Mutex::new(Inner::default()),
+        });
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let (a, _rx_a) = peer();
+        let (b, mut rx_b) = peer();
+        reg.join("room", &a).unwrap();
+        reg.join("room", &b).unwrap();
+        reg.mark_ready("room", &a);
+        reg.mark_ready("room", &b);
+        for _ in 0..QUEUE {
+            b.tx.try_send(Out::Data(Bytes::from_static(b"x"))).unwrap();
+        }
+        assert!(b.tx.try_send(Out::Joined).is_err(), "queue must be full");
+
+        drop(Session {
+            reg: reg.clone(),
+            ip,
+            room: "room".into(),
+            peer: a,
+        });
+
+        let mut data = 0;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), rx_b.recv()).await {
+                Ok(Some(Out::Data(_))) => data += 1,
+                Ok(Some(Out::Left)) => break,
+                other => panic!("no Left notice after {data} frames: {}", other.is_ok()),
+            }
+        }
+        assert_eq!(data, QUEUE);
+    }
 }

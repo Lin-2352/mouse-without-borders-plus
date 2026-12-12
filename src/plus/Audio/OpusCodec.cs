@@ -29,7 +29,8 @@ public static class OpusBackends
     public static OpusBackend FromEnvironment() => Parse(Environment.GetEnvironmentVariable("MWBPLUS_OPUS"));
 }
 
-/// <summary>Opus encoder: 48 kHz stereo, 10 ms frames, in-band FEC, CBR-ish 96 kbps.</summary>
+/// <summary>Opus encoder: 48 kHz stereo, 10 ms frames, in-band FEC, CBR-ish 96 kbps. Not thread-safe (managed or native backend):
+/// an instance must be used by one thread at a time, including Dispose.</summary>
 public sealed class OpusFrameEncoder : IDisposable
 {
     readonly IOpusEncoder? _enc;
@@ -61,6 +62,8 @@ public sealed class OpusFrameEncoder : IDisposable
     public void Dispose() => _native?.Dispose();
 }
 
+/// <summary>Opus decoder matching <see cref="OpusFrameEncoder"/>. Not thread-safe (managed or native backend):
+/// an instance must be used by one thread at a time, including Dispose.</summary>
 public sealed class OpusFrameDecoder : IDisposable
 {
     readonly IOpusDecoder? _dec;
