@@ -5,7 +5,7 @@ using NAudio.Wave.SampleProviders;
 namespace MwbPlus.Audio.Windows;
 
 /// <summary>Captures what a render endpoint is playing (WASAPI loopback) as 48 kHz stereo 10 ms frames.
-/// Loopback delivers nothing while the endpoint is silent; the receiver sees that as a gap and re-primes.
+/// Loopback delivers nothing while the endpoint is silent; a SilenceFiller then emits silent frames every 10 ms.
 /// If the device disappears, DeviceLost is raised and capture is retried every ResumeInterval until it returns.</summary>
 public sealed class WasapiLoopbackSource : IAudioCaptureSource
 {
@@ -15,13 +15,15 @@ public sealed class WasapiLoopbackSource : IAudioCaptureSource
     WasapiLoopbackCapture? _cap;
     BufferedWaveProvider? _buffer;
     ISampleProvider? _pipe;
-    Timer? _retry;
+    Timer? _retry, _silenceTimer;
+    readonly SilenceFiller _silence;
     bool _wantRunning, _disposed;
 
     /// <param name="endpointId">Render endpoint to loop back, or null for the default render device.</param>
     public WasapiLoopbackSource(string? endpointId)
     {
         _requestedId = endpointId;
+        _silence = new SilenceFiller(new SystemClock(), f => FrameAvailable?.Invoke(f));
         using var d = AudioDevices.Open(endpointId);
         EndpointId = d.ID;
     }
@@ -33,12 +35,17 @@ public sealed class WasapiLoopbackSource : IAudioCaptureSource
 
     public void Start()
     {
-        lock (_lock) { _wantRunning = true; StartCapture(); }
+        lock (_lock)
+        {
+            _wantRunning = true; StartCapture();
+            _silence.NoteRealFrame();   // restart the idle clock
+            _silenceTimer ??= new Timer(_ => { lock (_lock) { if (_wantRunning && !_disposed) _silence.Tick(); } }, null, 10, 10);
+        }
     }
 
     public void Stop()
     {
-        lock (_lock) { _wantRunning = false; _retry?.Dispose(); _retry = null; StopCapture(); }
+        lock (_lock) { _wantRunning = false; _retry?.Dispose(); _retry = null; _silenceTimer?.Dispose(); _silenceTimer = null; StopCapture(); }
     }
 
     void StartCapture()
@@ -83,6 +90,7 @@ public sealed class WasapiLoopbackSource : IAudioCaptureSource
             {
                 var frame = new short[_floats.Length];
                 for (int i = 0; i < frame.Length; i++) frame[i] = (short)Math.Clamp(_floats[i] * 32767f, short.MinValue, short.MaxValue);
+                _silence.NoteRealFrame();
                 FrameAvailable?.Invoke(frame);
             }
         }
