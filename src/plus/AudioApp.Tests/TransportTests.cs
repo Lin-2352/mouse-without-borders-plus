@@ -120,6 +120,29 @@ public class UdpTransportTests
     }
 
     [Fact]
+    public async Task HandshakeRepliesDoNotPingPongAfterCompletion()
+    {
+        var (ta, tb) = await PairAsync();
+        await using var ca = new CountingTransport(ta); await using var cb = new CountingTransport(tb);
+        await using var la = new HandshakeLink(ca, Retry, Timeout);
+        await using var lb = new HandshakeLink(cb, Retry, Timeout);
+        await Task.WhenAll(la.EstablishAsync(CancellationToken.None), lb.EstablishAsync(CancellationToken.None));
+        int before = ca.Sent + cb.Sent;
+        await Task.Delay(1000);   // 10 retry intervals; a reply-to-every-hello loop would send thousands here (and trip the relay's rate limit)
+        Assert.True(ca.Sent + cb.Sent - before <= 4, $"hellos after completion: {ca.Sent + cb.Sent - before}");
+    }
+
+    sealed class CountingTransport(IFrameTransport inner) : IFrameTransport
+    {
+        public int Sent;
+        public RelayState State => inner.State;
+        public event Action<RelayState>? StateChanged { add => inner.StateChanged += value; remove => inner.StateChanged -= value; }
+        public Task SendAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default) { Interlocked.Increment(ref Sent); return inner.SendAsync(frame, ct); }
+        public IAsyncEnumerable<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken ct = default) => inner.ReceiveAsync(ct);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
     public async Task HandshakeTimeoutIsReportedClearly()
     {
         await using var dead = UdpTransport.Connect(new IPEndPoint(IPAddress.Loopback, 9)); // nobody listens

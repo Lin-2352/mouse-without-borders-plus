@@ -22,6 +22,7 @@ public sealed class HandshakeLink : IAudioTransport, IAsyncDisposable
     readonly TaskCompletionSource<HandshakeResult> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly object _gate = new();
     byte[]? _peerSalt;
+    long _lastReplyMs = long.MinValue / 2; // "long ago" without overflowing the subtraction below
     Task? _pump;
 
     public int SendFailures, PeerRestarts, DroppedBeforeHandshake;
@@ -96,7 +97,10 @@ public sealed class HandshakeLink : IAudioTransport, IAsyncDisposable
             Diagnostic?.Invoke("peer sent a different session salt (it restarted); restart this side too to re-establish");
             return;
         }
-        _ = ReplyAsync(); // the peer may have missed our hello; answering lets it finish immediately
+        // The peer may have missed our hello, so answer, but at most once per retry interval: both sides answering every
+        // hello would bounce replies back and forth forever (and trip the relay's rate limit).
+        long now = Environment.TickCount64, last = Interlocked.Read(ref _lastReplyMs);
+        if (now - last >= (long)_retry.TotalMilliseconds && Interlocked.CompareExchange(ref _lastReplyMs, now, last) == last) _ = ReplyAsync();
         if (!known) _done.TrySetResult(new HandshakeResult(_salt, salt, _salt.AsSpan().SequenceCompareTo(salt) < 0));
     }
 
