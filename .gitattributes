@@ -1,0 +1,7 @@
+# Pin checkout line endings for .NET sources so dotnet format gives the same result on every checkout.
+*.cs       text eol=crlf
+*.csproj   text eol=crlf
+*.props    text eol=crlf
+*.targets  text eol=crlf
+*.sln      text eol=crlf
+*.resx     text eol=crlf
