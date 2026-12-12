@@ -1,5 +1,6 @@
 //! Configuration with the same names as RelayOptions.cs: env `Relay__Key` or CLI `--Relay:Key=value` (CLI wins, keys case-insensitive).
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -11,6 +12,9 @@ pub struct RelayOptions {
     pub burst: f64,
     pub idle_timeout: Duration,
     pub send_timeout: Duration,
+    /// Opt-in: key the per-IP cap on the first X-Forwarded-For address, only when the TCP peer is a trusted proxy.
+    pub trust_forwarded_for: bool,
+    pub trusted_proxies: Vec<IpAddr>,
 }
 
 impl Default for RelayOptions {
@@ -23,6 +27,8 @@ impl Default for RelayOptions {
             burst: 1000.0,
             idle_timeout: Duration::from_secs(120),
             send_timeout: Duration::from_secs(10),
+            trust_forwarded_for: false,
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -70,6 +76,22 @@ impl RelayOptions {
                 "sendtimeout" => {
                     o.send_timeout = parse_timespan(v).ok_or_else(|| bad("a time span"))?
                 }
+                "trustforwardedfor" => {
+                    o.trust_forwarded_for = match v.to_ascii_lowercase().as_str() {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(bad("true or false")),
+                    }
+                }
+                "trustedproxies" => {
+                    o.trusted_proxies = v
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.parse::<IpAddr>().map(|a| a.to_canonical()))
+                        .collect::<Result<_, _>>()
+                        .map_err(|_| bad("comma-separated IP addresses"))?
+                }
                 _ => {}
             }
         }
@@ -97,6 +119,9 @@ impl RelayOptions {
         if self.idle_timeout.is_zero() || self.send_timeout.is_zero() {
             return Err("Relay:IdleTimeout and Relay:SendTimeout must be positive.".into());
         }
+        if self.trust_forwarded_for && self.trusted_proxies.is_empty() {
+            return Err("Relay:TrustForwardedFor needs Relay:TrustedProxies.".into());
+        }
         Ok(())
     }
 }
@@ -104,6 +129,7 @@ impl RelayOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::IpAddr;
 
     fn p(k: &str, v: &str) -> (String, String) {
         (k.to_string(), v.to_string())
@@ -154,5 +180,26 @@ mod tests {
         assert!(RelayOptions::from_pairs(&[p("Burst", "0.5")]).is_err());
         assert!(RelayOptions::from_pairs(&[p("IdleTimeout", "00:00:00")]).is_err());
         assert!(RelayOptions::from_pairs(&[p("Bogus", "1")]).is_ok()); // unknown keys are ignored like .NET configuration
+    }
+
+    #[test]
+    fn trust_forwarded_for_is_off_by_default_and_needs_valid_proxies() {
+        assert!(!RelayOptions::default().trust_forwarded_for);
+        assert!(RelayOptions::from_pairs(&[p("TrustForwardedFor", "true")]).is_err());
+        assert!(RelayOptions::from_pairs(&[p("TrustedProxies", "10.0.0.1, nope")]).is_err());
+        assert!(RelayOptions::from_pairs(&[p("TrustForwardedFor", "maybe")]).is_err());
+        let o = RelayOptions::from_pairs(&[
+            p("TrustForwardedFor", "True"),
+            p("TrustedProxies", "10.0.0.1, ::ffff:127.0.0.1"),
+        ])
+        .unwrap();
+        assert!(o.trust_forwarded_for);
+        assert_eq!(
+            o.trusted_proxies,
+            vec![
+                "10.0.0.1".parse::<IpAddr>().unwrap(),
+                "127.0.0.1".parse().unwrap()
+            ]
+        );
     }
 }

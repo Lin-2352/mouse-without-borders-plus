@@ -84,3 +84,17 @@ public class TokenBucketTests
         Assert.False(b.TryTake());
     }
 }
+
+public class RelayOptionsTests
+{
+    [Fact]
+    public void TrustForwardedFor_IsOffByDefault_AndNeedsValidProxies()
+    {
+        var o = new RelayOptions();
+        Assert.False(o.TrustForwardedFor);
+        o.Validate();
+        Assert.Throws<InvalidOperationException>(() => new RelayOptions { TrustForwardedFor = true }.Validate());
+        Assert.Throws<InvalidOperationException>(() => new RelayOptions { TrustedProxies = "10.0.0.1, nope" }.Validate());
+        new RelayOptions { TrustForwardedFor = true, TrustedProxies = "10.0.0.1, ::1" }.Validate();
+    }
+}

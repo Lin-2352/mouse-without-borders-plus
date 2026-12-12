@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 
@@ -141,7 +142,7 @@ public static class RelayEndpoint
         var room = ctx.Request.Query["room"].ToString();
         if (!RoomId.IsValid(room)) { ctx.Response.StatusCode = StatusCodes.Status400BadRequest; return; }
 
-        var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var ip = ClientIp(ctx, opt);
         if (!rooms.TryAcquireIp(ip)) { log.LogInformation("Rejected join: per-IP connection cap"); ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests; return; }
         var peer = new Peer();
         var rejected = rooms.TryJoin(room, peer);
@@ -173,6 +174,18 @@ public static class RelayEndpoint
             if (remaining is not null) await remaining.TrySendAsync(WebSocketMessageType.Text, Left, opt.SendTimeout, log);
             peer.Socket?.Dispose();
         }
+    }
+
+    /// <summary>The per-IP cap key: the TCP peer, or with TrustForwardedFor the first X-Forwarded-For address when the peer is a trusted proxy.</summary>
+    static string ClientIp(HttpContext ctx, RelayOptions opt)
+    {
+        var peer = ctx.Connection.RemoteIpAddress;
+        if (peer is null) return "unknown";
+        peer = RelayOptions.Canonical(peer);
+        if (opt.TrustForwardedFor && opt.ProxyAddresses().Contains(peer)
+            && IPAddress.TryParse(ctx.Request.Headers["X-Forwarded-For"].ToString().Split(',')[0].Trim(), out var fwd))
+            return RelayOptions.Canonical(fwd).ToString();
+        return peer.ToString(); // unparseable or missing header: count the proxy itself
     }
 
     static async Task PumpAsync(HttpContext ctx, WebSocket ws, string room, Peer peer, RoomRegistry rooms, RelayOptions opt, ILogger log)

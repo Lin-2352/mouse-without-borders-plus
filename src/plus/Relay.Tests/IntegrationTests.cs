@@ -242,6 +242,37 @@ public class IntegrationTests
 
     [Theory]
     [ServerKinds]
+    public async Task ForwardedFor_IsIgnoredByDefault(ServerKind kind)
+    {
+        await using var s = await TestServer.StartAsync(kind, "--Relay:MaxConnectionsPerIp=1");
+        using var a = await s.ConnectRawAsync(NewRoom(), "203.0.113.1");
+        var ex = await Assert.ThrowsAsync<WebSocketException>(() => s.ConnectRawAsync(NewRoom(), "203.0.113.2"));
+        Assert.Contains("429", ex.Message);
+    }
+
+    [Theory]
+    [ServerKinds]
+    public async Task ForwardedFor_FromATrustedProxy_KeysThePerIpCapOnTheFirstAddress(ServerKind kind)
+    {
+        await using var s = await TestServer.StartAsync(kind, "--Relay:MaxConnectionsPerIp=1", "--Relay:TrustForwardedFor=true", "--Relay:TrustedProxies=10.9.9.9, 127.0.0.1");
+        using var a = await s.ConnectRawAsync(NewRoom(), "203.0.113.1, 10.0.0.1");
+        using var b = await s.ConnectRawAsync(NewRoom(), "203.0.113.2");
+        var ex = await Assert.ThrowsAsync<WebSocketException>(() => s.ConnectRawAsync(NewRoom(), "203.0.113.1"));
+        Assert.Contains("429", ex.Message);
+    }
+
+    [Theory]
+    [ServerKinds]
+    public async Task ForwardedFor_FromAnUntrustedPeer_IsIgnored(ServerKind kind)
+    {
+        await using var s = await TestServer.StartAsync(kind, "--Relay:MaxConnectionsPerIp=1", "--Relay:TrustForwardedFor=true", "--Relay:TrustedProxies=10.9.9.9");
+        using var a = await s.ConnectRawAsync(NewRoom(), "203.0.113.1");
+        var ex = await Assert.ThrowsAsync<WebSocketException>(() => s.ConnectRawAsync(NewRoom(), "203.0.113.2"));
+        Assert.Contains("429", ex.Message);
+    }
+
+    [Theory]
+    [ServerKinds]
     public async Task RoomId_NeverAppearsInServerLogs_EvenAsPrefix(ServerKind kind)
     {
         await using var s = await TestServer.StartAsync(kind);

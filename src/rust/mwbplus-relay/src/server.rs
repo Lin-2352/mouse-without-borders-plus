@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -186,13 +186,14 @@ pub fn into_service(
 async fn relay(
     State(reg): State<Arc<Registry>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(room) = q.get("room").filter(|r| room_id::is_valid(r)).cloned() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let ip = addr.ip();
+    let ip = client_ip(&reg.opts, addr.ip(), &headers);
     if !reg.acquire_ip(ip) {
         tracing::info!("Rejected join: per-IP connection cap");
         return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -219,6 +220,19 @@ async fn relay(
     ws.max_message_size(max + 1)
         .max_frame_size(max + 1)
         .on_upgrade(move |socket| pump(socket, session, rx))
+}
+
+/// The per-IP cap key: the TCP peer, or with TrustForwardedFor the first X-Forwarded-For address when the peer is a trusted proxy.
+fn client_ip(opts: &RelayOptions, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    let peer = peer.to_canonical();
+    if !opts.trust_forwarded_for || !opts.trusted_proxies.contains(&peer) {
+        return peer;
+    }
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next()?.trim().parse::<IpAddr>().ok())
+        .map_or(peer, |a| a.to_canonical()) // unparseable or missing header: count the proxy itself
 }
 
 async fn pump(mut ws: WebSocket, s: Session, mut rx: mpsc::Receiver<Out>) {

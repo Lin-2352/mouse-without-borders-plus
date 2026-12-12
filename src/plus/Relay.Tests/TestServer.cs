@@ -141,6 +141,16 @@ public sealed class TestServer : IAsyncDisposable
         return ws;
     }
 
+    /// <summary>As <see cref="ConnectRawAsync(string)"/>, sending an X-Forwarded-For header.</summary>
+    public async Task<ClientWebSocket> ConnectRawAsync(string room, string forwardedFor)
+    {
+        var ws = new ClientWebSocket();
+        ws.Options.SetRequestHeader("X-Forwarded-For", forwardedFor);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await ws.ConnectAsync(new Uri($"{Url}?room={room}"), cts.Token);
+        return ws;
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Kind == ServerKind.Rust) await KillAsync();
