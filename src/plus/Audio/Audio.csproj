@@ -6,7 +6,14 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RootNamespace>MwbPlus.Audio</RootNamespace>
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NativeOpusDll>$(MSBuildThisFileDirectory)..\..\rust\target\release\mwbplus_native.dll</NativeOpusDll>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Audio.Tests" />
+    <!-- Opt-in native backend: copied only when the Rust DLL has been built. -->
+    <None Include="$(NativeOpusDll)" Condition="Exists('$(NativeOpusDll)')" Link="mwbplus_native.dll" Visible="false" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Concentus" Version="2.2.3" />
   </ItemGroup>

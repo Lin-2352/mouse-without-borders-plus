@@ -13,14 +13,36 @@ public static class AudioFormat
     public const int MaxPacket = 1000;
 }
 
-/// <summary>Opus encoder: 48 kHz stereo, 10 ms frames, in-band FEC, CBR-ish 96 kbps.</summary>
-public sealed class OpusFrameEncoder
-{
-    readonly IOpusEncoder _enc;
+/// <summary>Managed = Concentus (default). Native = Rust libopus cdylib, opt-in; a missing DLL throws, it never falls back.</summary>
+public enum OpusBackend { Managed, Native }
 
-    public OpusFrameEncoder(int bitrate = 96000, int expectedLossPercent = 10)
+public static class OpusBackends
+{
+    /// <summary>MWBPLUS_OPUS=native selects Native; unset or empty is Managed; anything else is an error.</summary>
+    public static OpusBackend Parse(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "managed" => OpusBackend.Managed,
+        "native" => OpusBackend.Native,
+        _ => throw new ArgumentException($"MWBPLUS_OPUS must be 'managed' or 'native', got '{value}'"),
+    };
+
+    public static OpusBackend FromEnvironment() => Parse(Environment.GetEnvironmentVariable("MWBPLUS_OPUS"));
+}
+
+/// <summary>Opus encoder: 48 kHz stereo, 10 ms frames, in-band FEC, CBR-ish 96 kbps.</summary>
+public sealed class OpusFrameEncoder : IDisposable
+{
+    readonly IOpusEncoder? _enc;
+    readonly NativeOpus.Encoder? _native;
+
+    public OpusFrameEncoder(int bitrate = 96000, int expectedLossPercent = 10, OpusBackend? backend = null)
     {
         if (bitrate is < 64000 or > 128000) throw new ArgumentOutOfRangeException(nameof(bitrate), "64-128 kbps");
+        if ((backend ?? OpusBackends.FromEnvironment()) == OpusBackend.Native)
+        {
+            _native = NativeOpus.Encoder.Create(bitrate, expectedLossPercent);
+            return;
+        }
         _enc = OpusCodecFactory.CreateEncoder(AudioFormat.SampleRate, AudioFormat.Channels, OpusApplication.OPUS_APPLICATION_AUDIO);
         _enc.Bitrate = bitrate;
         _enc.UseInbandFEC = true;
@@ -30,15 +52,27 @@ public sealed class OpusFrameEncoder
     public byte[] Encode(ReadOnlySpan<short> pcm)
     {
         if (pcm.Length != AudioFormat.FrameSamples) throw new ArgumentException("expected 960 interleaved samples", nameof(pcm));
+        if (_native is not null) return _native.Encode(pcm);
         Span<byte> buf = stackalloc byte[AudioFormat.MaxPacket];
-        int n = _enc.Encode(pcm, AudioFormat.SamplesPerChannel, buf, buf.Length);
+        int n = _enc!.Encode(pcm, AudioFormat.SamplesPerChannel, buf, buf.Length);
         return buf[..n].ToArray();
     }
+
+    public void Dispose() => _native?.Dispose();
 }
 
-public sealed class OpusFrameDecoder
+public sealed class OpusFrameDecoder : IDisposable
 {
-    readonly IOpusDecoder _dec = OpusCodecFactory.CreateDecoder(AudioFormat.SampleRate, AudioFormat.Channels);
+    readonly IOpusDecoder? _dec;
+    readonly NativeOpus.Decoder? _native;
+
+    public OpusFrameDecoder(OpusBackend? backend = null)
+    {
+        if ((backend ?? OpusBackends.FromEnvironment()) == OpusBackend.Native) _native = NativeOpus.Decoder.Create();
+        else _dec = OpusCodecFactory.CreateDecoder(AudioFormat.SampleRate, AudioFormat.Channels);
+    }
+
+    public void Dispose() => _native?.Dispose();
 
     /// <summary>Decodes a packet into 960 interleaved samples.</summary>
     public short[] Decode(ReadOnlySpan<byte> packet) => Run(packet, false);
@@ -50,7 +84,7 @@ public sealed class OpusFrameDecoder
     short[] Run(ReadOnlySpan<byte> packet, bool fec)
     {
         var pcm = new short[AudioFormat.FrameSamples];
-        int n = _dec.Decode(packet, pcm, AudioFormat.SamplesPerChannel, fec);
+        int n = _native is not null ? _native.Decode(packet, fec, pcm) : _dec!.Decode(packet, pcm, AudioFormat.SamplesPerChannel, fec);
         if (n != AudioFormat.SamplesPerChannel) throw new InvalidDataException($"opus returned {n} samples per channel");
         return pcm;
     }
