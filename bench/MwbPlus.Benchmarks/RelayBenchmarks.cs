@@ -13,6 +13,7 @@ namespace MwbPlus.Benchmarks;
 public static class RelayHarness
 {
     static readonly byte[] Frame = new byte[1024];
+    static bool _rust, _fastPoll;
 
     sealed class Server(Process proc, int port) : IDisposable
     {
@@ -33,6 +34,16 @@ public static class RelayHarness
         throw new FileNotFoundException("MwbPlus.Relay.dll not found; build src/plus/Relay first.");
     }
 
+    static string FindRelayExe()
+    {
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
+        {
+            var p = Path.Combine(d.FullName, "src", "rust", "target", "release", "mwbplus-relay.exe");
+            if (File.Exists(p)) return p;
+        }
+        throw new FileNotFoundException("mwbplus-relay.exe not found; build it: cd src/rust && CMAKE_GENERATOR=Ninja cargo build --release");
+    }
+
     static int FreePort()
     {
         var l = new TcpListener(IPAddress.Loopback, 0);
@@ -43,7 +54,12 @@ public static class RelayHarness
     static Server StartServer(out Stopwatch sw)
     {
         var port = FreePort();
-        var psi = new ProcessStartInfo("dotnet", $"\"{FindRelayDll()}\" --urls http://127.0.0.1:{port}") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var urls = $"--urls http://127.0.0.1:{port}";
+        var psi = _rust ? new ProcessStartInfo(FindRelayExe(), urls) : new ProcessStartInfo("dotnet", $"\"{FindRelayDll()}\" {urls}");
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
         // Lift the abuse limits so the harness measures the relay path, not the limiters.
         psi.Environment["Relay__MaxConnectionsPerIp"] = "100000";
         psi.Environment["Relay__RatePerSecond"] = "100000000";
@@ -61,12 +77,13 @@ public static class RelayHarness
 
     static async Task WaitHealthyAsync(Server s)
     {
-        using var http = new HttpClient();
+        // Windows retries a refused loopback connect after ~500 ms, which quantises cold start; --fast-poll caps each attempt at 15 ms.
+        using var http = _fastPoll ? new HttpClient(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromMilliseconds(15) }) : new HttpClient();
         var deadline = Stopwatch.StartNew();
         while (deadline.Elapsed < TimeSpan.FromSeconds(30))
         {
             try { if ((await http.GetAsync($"http://127.0.0.1:{s.Port}/healthz")).IsSuccessStatusCode) return; }
-            catch (HttpRequestException) { /* not listening yet */ }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { /* not listening yet */ }
             await Task.Delay(2);
         }
         throw new TimeoutException("relay did not become healthy in 30 s");
@@ -96,12 +113,14 @@ public static class RelayHarness
 
     static double Pct(double[] sorted, double p) => sorted[Math.Min(sorted.Length - 1, (int)(p * sorted.Length))];
 
-    public static async Task RunAsync(bool smoke)
+    public static async Task RunAsync(bool smoke, bool rust = false, bool fastPoll = false)
     {
+        _rust = rust;
+        _fastPoll = fastPoll;
         int coldRuns = smoke ? 1 : 5, rtts = smoke ? 50 : 20000, pairs = smoke ? 3 : 100;
         var throughput = TimeSpan.FromSeconds(smoke ? 1 : 10);
-        Console.WriteLine("### Relay (loopback, 1 KB frames, relay in a separate process)");
-        Console.WriteLine($"relay dll: {FindRelayDll()}");
+        Console.WriteLine($"### Relay {(rust ? "RUST" : "C#")} (loopback, 1 KB frames, relay in a separate process)");
+        Console.WriteLine($"relay: {(rust ? FindRelayExe() : FindRelayDll())}");
 
         // Cold start: process launch until /healthz answers (first accepted HTTP connection).
         var cold = new List<double>();

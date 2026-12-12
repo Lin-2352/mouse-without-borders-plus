@@ -11,6 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Audio.Tests" />
+    <InternalsVisibleTo Include="MwbPlus.Benchmarks" />
     <!-- Opt-in native backend: copied only when the Rust DLL has been built. -->
     <None Include="$(NativeOpusDll)" Condition="Exists('$(NativeOpusDll)')" Link="mwbplus_native.dll" Visible="false" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

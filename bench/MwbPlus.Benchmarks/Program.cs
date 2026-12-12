@@ -10,7 +10,7 @@ Console.WriteLine($"Concentus encoder runtime type: {AudioBenchmarks.EncoderType
 
 if (args.Contains("relay"))
 {
-    await RelayHarness.RunAsync(args.Contains("--smoke"));
+    await RelayHarness.RunAsync(args.Contains("--smoke"), args.Contains("--rust"), args.Contains("--fast-poll"));
     return 0;
 }
 
