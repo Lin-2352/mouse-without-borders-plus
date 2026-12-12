@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use futures_util::SinkExt;
 use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 
@@ -263,12 +264,17 @@ async fn pump(mut ws: WebSocket, s: Session, mut rx: mpsc::Receiver<Out>) {
             _ = s.peer.kick.notified() => return,
             out = rx.recv() => {
                 let Some(out) = out else { return };
-                let msg = match out {
-                    Out::Joined => Message::Text("joined".into()),
-                    Out::Left => Message::Text("left".into()),
-                    Out::Data(b) => Message::Binary(b),
+                // Feed what is already queued and flush once: one socket write per burst instead of one per frame.
+                // The send timeout now covers the whole batch (at most QUEUE + 1 frames).
+                let batch = async {
+                    ws.feed(message(out)).await?;
+                    for _ in 0..QUEUE {
+                        let Ok(next) = rx.try_recv() else { break };
+                        ws.feed(message(next)).await?;
+                    }
+                    ws.flush().await
                 };
-                if !matches!(tokio::time::timeout(opt.send_timeout, ws.send(msg)).await, Ok(Ok(()))) {
+                if !matches!(tokio::time::timeout(opt.send_timeout, batch).await, Ok(Ok(()))) {
                     tracing::warn!("Send to peer failed; dropping that peer.");
                     return;
                 }
@@ -332,6 +338,14 @@ async fn pump(mut ws: WebSocket, s: Session, mut rx: mpsc::Receiver<Out>) {
                 }
             }
         }
+    }
+}
+
+fn message(out: Out) -> Message {
+    match out {
+        Out::Joined => Message::Text("joined".into()),
+        Out::Left => Message::Text("left".into()),
+        Out::Data(b) => Message::Binary(b),
     }
 }
 
