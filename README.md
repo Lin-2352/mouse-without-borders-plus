@@ -16,11 +16,11 @@ Upstream snapshot: PowerToys `13ce65c1e76bf32f82c92095f1dbbade47567526`.
 
 ## Not done yet
 
-- Real-world latency improvement is unproven. Opt-in `LowLatencyInput` (skips a 10 ms sleep after every mouse-button/key release on the input-hook thread) and `LatencyProbe` settings exist on branch `rust-perf`; both are off by default and have no UI toggle (edit the settings JSON). Their effect with two real laptops is unmeasured.
+- Real-world latency improvement is unproven. Opt-in `LowLatencyInput` (skips a 10 ms sleep after every mouse-button/key release on the input-hook thread) and `LatencyProbe` exist on branch `rust-perf`; both are off by default and can be toggled from the tray menu. Their effect with two real laptops is unmeasured, and so are receiving-side effects (double-click, drag, key repeat).
 - Keyboard/mouse/clipboard over the relay (`mwbplus-tunnel`) is not yet tried with two real laptops on campus WiFi. Fallback for input: a mesh VPN such as Tailscale.
-- Audio settings inside the app UI.
+- The tray menu can start and stop `mwbplus-audio` (item **Audio relay: Start/Stop**), but the menu clicks have only been compile- and smoke-tested, not clicked on a real desktop; it appears only when MWB runs with its original UI visible.
 - Hosting the relay: you deploy it yourself (`src/plus/Relay/README.md`).
-- No latency, campus-WiFi or real-device audio measurements exist yet; they need two physical laptops.
+- No latency, campus-WiFi or real-device audio measurements exist yet; they need two physical laptops. The owner test procedure is `docs/HARDWARE_TEST.md`.
 
 ## Build and test
 
@@ -39,9 +39,11 @@ dotnet test src/plus/Tunnel.Tests
 dotnet run -c Release --project bench/MwbPlus.Benchmarks -- --help   # benchmarks, see docs/bench
 ```
 
-## Opt-in settings (no UI yet)
+## Opt-in settings and tray menu
 
-`LowLatencyInput` (skip the 10 ms sleep after each mouse-button/key release) and `LatencyProbe` (log hook send-path timing every 30 s) are off by default. Enable them by setting `"properties": { "LowLatencyInput": { "value": true } }` in the module's `settings.json` under `%APPDATA%\MouseWithoutBordersPlus` (the file appears after the first run; the exact subfolder follows the PowerToys layout, so search for `settings.json` there). Native Opus: set env `MWBPLUS_OPUS=native`.
+The Mouse Without Borders tray menu has three extra items (above **About**): **Audio relay: Start/Stop**, **Low-latency input** and **Latency probe**. The audio item runs `mwbplus-audio.exe` (next to the app, or the `AudioRelayExePath` setting) with the `AudioRelayArgs` setting; the key is read only from the `MWBPLUS_KEY` environment variable and passed to the child through its environment, never on a command line.
+
+`LowLatencyInput` (skip the 10 ms sleep after each mouse-button/key release) and `LatencyProbe` (log hook send-path timing every 30 s) are off by default. The menu toggles them, or you can set `"properties": { "LowLatencyInput": { "value": true } }` in the module's `settings.json` under `%APPDATA%\MouseWithoutBordersPlus` (the file appears after the first run; the exact subfolder follows the PowerToys layout, so search for `settings.json` there). Native Opus: set env `MWBPLUS_OPUS=native`.
 
 ## Security notes
 

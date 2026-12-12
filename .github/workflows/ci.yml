@@ -1,0 +1,62 @@
+name: ci
+
+on:
+  push:
+    branches: [rust-perf]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+          dotnet-quality: preview
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+
+      - name: Install Ninja
+        run: choco install ninja -y --no-progress
+
+      - name: Rust (fmt, clippy, test, release build)
+        working-directory: src/rust
+        shell: bash
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build --release
+
+      - name: Build (warnings are errors)
+        shell: bash
+        run: |
+          dotnet build src/modules/MouseWithoutBorders/App/MouseWithoutBorders.csproj -c Release -warnaserror
+          dotnet build src/modules/MouseWithoutBorders/MouseWithoutBorders.UnitTests -c Release
+          for p in Audio.Tests AudioApp.Tests Relay.Tests Tunnel.Tests; do dotnet build src/plus/$p -c Release -warnaserror; done
+          dotnet build bench/MwbPlus.Benchmarks -c Release -warnaserror
+
+      - name: Tests
+        shell: bash
+        run: |
+          dotnet test src/modules/MouseWithoutBorders/MouseWithoutBorders.UnitTests -c Release --no-build
+          for p in Audio.Tests AudioApp.Tests Relay.Tests Tunnel.Tests; do dotnet test src/plus/$p -c Release --no-build; done
+          MWBPLUS_OPUS=native dotnet test src/plus/Audio.Tests -c Release --no-build
+
+      - name: Format (shim, src/plus, bench)
+        shell: bash
+        run: |
+          dotnet format src/shim/PowerToysShim --verify-no-changes
+          for p in Audio Audio.Windows Audio.Tests AudioApp AudioApp.Tests Relay Relay.Tests Tunnel Tunnel.Tests; do dotnet format src/plus/$p --verify-no-changes; done
+          dotnet format bench/MwbPlus.Benchmarks --verify-no-changes
