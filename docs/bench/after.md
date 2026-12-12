@@ -65,6 +65,10 @@ Cold start needed a harness fix. The baseline poller let `HttpClient` handle a r
 
 Throughput is bounded by one awaited `SendAsync` at a time in the C# harness client plus the C# receiver, not by either relay's capacity, but the Rust relay still measured lower in both runs. It was not investigated further (no profiling of the Rust server's write path was done).
 
+## Rerun 2026-12-13
+
+A one-session full-job rerun and a three-run interleaved relay comparison after write batching are recorded in [docs/RUST_FEASIBILITY.md](../RUST_FEASIBILITY.md) (section "Rerun in one session"). Encode 164.8 us vs 99.1 us (1.66x); relay 58.6k vs 78.6k frames/s (Rust 1.34x). The throughput row in the table above is the pre-batching measurement.
+
 ## Caveats
 
 - Short job: the baseline settings were kept on request, but the CIs are wider than the means for several rows; the full job was added for Opus only. The relay harness is a single-shot console harness (no CIs), run twice for each relay.

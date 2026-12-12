@@ -36,6 +36,8 @@ Section `Relay`, set in appsettings.json, environment variables (`Relay__MaxFram
 | Burst | 1000 | Token bucket size |
 | IdleTimeout | 00:02:00 | Close a connection that sends nothing for this long |
 | SendTimeout | 00:00:10 | A peer that cannot take a forwarded frame in this time is dropped |
+| TrustForwardedFor | false | Opt-in. When true, the per-IP cap uses the first `X-Forwarded-For` address, but only for connections whose TCP peer is listed in `TrustedProxies`. Safe only if your proxy overwrites (not appends to) that header |
+| TrustedProxies | (empty) | Comma-separated proxy IP addresses allowed to set `X-Forwarded-For`. Required when `TrustForwardedFor` is true; an invalid address stops the server at startup |
 
 Invalid values stop the server at startup.
 
