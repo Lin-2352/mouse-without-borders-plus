@@ -95,7 +95,7 @@ If you changed MWB's TCP port, pass `--ports <port>,<port+1>` to both tunnels.
   relay's 500 frames/s rate limit, so large clipboard or file transfers are slow.
 - Frames of the message port (15101: mouse and keyboard) are sent before clipboard-port (15100) frames, so input
   stays responsive during a clipboard transfer. A frame already being sent is not interrupted, and the clipboard
-  still gets every slot the message port leaves free (it is not starved). `--ports` with a different second port
+  still gets one frame after every 8 message-port frames, so continuous input cannot starve it. `--ports` with a different second port
   keeps 15101 as the priority port unless changed in code.
 - After 30 s without a peer the status line adds "no peer yet: check that both sides use the same key and relay URL".
 - One peer per tunnel (a relay room holds two). For three PCs, run separate tunnel pairs on other loopback addresses.

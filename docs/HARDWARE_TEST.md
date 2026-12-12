@@ -30,7 +30,7 @@ Prepare once, on both laptops:
 2. On both: `set MWBPLUS_KEY=<audio key>`, run `mwbplus-audio --list-devices` once to see the device names, then start `mwbplus-audio --machine-id pc1 --relay wss://<relay>/relay --capture CABLE --render "<part of your speakers' name>"` (use `pc2` on the other laptop). `--direction both` is the default. See `src/plus/AudioApp/README.md`.
 3. Play music on laptop 1. Then on laptop 2. Then both at once.
 
-**Pass:** the sound plays on the *other* laptop's real speakers; the sending laptop's own speakers stay silent; no echo loop when both play; the status line shows underruns well below 1 per minute after 5 minutes.
+**Pass:** the sound plays on the *other* laptop's real speakers; the sending laptop's own speakers stay silent; no echo loop when both play; the status line shows underruns well below 1 per minute after 5 minutes. Expect one underrun at the start of any silence longer than about 40 ms (the receiver buffers only 20-40 ms; the sender fills silence only after 150 ms), so a few per minute are normal with gaps in the music.
 **Also record:** one-way delay by clapping near a mic or by video, and whether silence (nothing playing) followed by audio starting causes a click or dropout.
 
 ## T4. LowLatencyInput and LatencyProbe (opt-in)
