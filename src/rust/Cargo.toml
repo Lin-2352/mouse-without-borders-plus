@@ -1,3 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["mwbplus-relay", "mwbplus-native"]
+
+[profile.release]
+lto = true
+codegen-units = 1

@@ -41,10 +41,11 @@ public class IntegrationTests
         }
     }
 
-    [Fact]
-    public async Task TwoClients_ExchangeFramesBothWays_AndSeePeerStatus()
+    [Theory]
+    [ServerKinds]
+    public async Task TwoClients_ExchangeFramesBothWays_AndSeePeerStatus(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync();
+        await using var s = await TestServer.StartAsync(kind);
         var room = NewRoom();
         await using var a = NewClient(s, room);
         await using var b = NewClient(s, room);
@@ -65,10 +66,11 @@ public class IntegrationTests
         await WaitState(a, RelayState.Connected); // peer left
     }
 
-    [Fact]
-    public async Task ThirdPeer_IsRejected_AndFirstTwoKeepWorking()
+    [Theory]
+    [ServerKinds]
+    public async Task ThirdPeer_IsRejected_AndFirstTwoKeepWorking(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync();
+        await using var s = await TestServer.StartAsync(kind);
         var room = NewRoom();
         using var a = await s.ConnectRawAsync(room);
         using var b = await s.ConnectRawAsync(room);
@@ -83,38 +85,43 @@ public class IntegrationTests
     }
 
     [Theory]
-    [InlineData("short")]
-    [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+")]
-    public async Task InvalidRoomId_IsRejected(string room)
+    [InlineData("short", ServerKind.InProc)]
+    [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+", ServerKind.InProc)]
+    [InlineData("short", ServerKind.Rust)]
+    [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+", ServerKind.Rust)]
+    public async Task InvalidRoomId_IsRejected(string room, ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync();
+        await using var s = await TestServer.StartAsync(kind);
         var ex = await Assert.ThrowsAsync<WebSocketException>(() => s.ConnectRawAsync(room));
         Assert.Contains("400", ex.Message + ex.InnerException?.Message);
     }
 
-    [Fact]
-    public async Task MaxRooms_RejectsNewRoom()
+    [Theory]
+    [ServerKinds]
+    public async Task MaxRooms_RejectsNewRoom(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync(0, "--Relay:MaxRooms=1");
+        await using var s = await TestServer.StartAsync(kind, "--Relay:MaxRooms=1");
         using var a = await s.ConnectRawAsync(NewRoom());
         var ex = await Assert.ThrowsAsync<WebSocketException>(() => s.ConnectRawAsync(NewRoom()));
         Assert.Contains("503", ex.Message + ex.InnerException?.Message);
     }
 
-    [Fact]
-    public async Task OversizeFrame_ClosesConnection()
+    [Theory]
+    [ServerKinds]
+    public async Task OversizeFrame_ClosesConnection(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync(0, "--Relay:MaxFrameBytes=1024");
+        await using var s = await TestServer.StartAsync(kind, "--Relay:MaxFrameBytes=1024");
         using var a = await s.ConnectRawAsync(NewRoom());
         await a.SendAsync(new byte[1024], WebSocketMessageType.Binary, true, CancellationToken.None); // at limit is fine
         await a.SendAsync(new byte[1025], WebSocketMessageType.Binary, true, CancellationToken.None);
         Assert.Equal(WebSocketCloseStatus.MessageTooBig, await ReadUntilClose(a));
     }
 
-    [Fact]
-    public async Task RateLimit_ClosesConnection()
+    [Theory]
+    [ServerKinds]
+    public async Task RateLimit_ClosesConnection(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync(0, "--Relay:RatePerSecond=1", "--Relay:Burst=5");
+        await using var s = await TestServer.StartAsync(kind, "--Relay:RatePerSecond=1", "--Relay:Burst=5");
         using var a = await s.ConnectRawAsync(NewRoom());
         for (var i = 0; i < 50; i++)
         {
@@ -124,18 +131,20 @@ public class IntegrationTests
         Assert.Equal(WebSocketCloseStatus.PolicyViolation, await ReadUntilClose(a));
     }
 
-    [Fact]
-    public async Task IdleConnection_IsClosed()
+    [Theory]
+    [ServerKinds]
+    public async Task IdleConnection_IsClosed(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync(0, "--Relay:IdleTimeout=00:00:01");
+        await using var s = await TestServer.StartAsync(kind, "--Relay:IdleTimeout=00:00:01");
         using var a = await s.ConnectRawAsync(NewRoom());
         Assert.Equal(WebSocketCloseStatus.PolicyViolation, await ReadUntilClose(a));
     }
 
-    [Fact]
-    public async Task Rooms_AreIsolated()
+    [Theory]
+    [ServerKinds]
+    public async Task Rooms_AreIsolated(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync();
+        await using var s = await TestServer.StartAsync(kind);
         var r1 = NewRoom(); var r2 = NewRoom();
         await using var a1 = NewClient(s, r1); await using var b1 = NewClient(s, r1);
         await using var a2 = NewClient(s, r2); await using var b2 = NewClient(s, r2);
@@ -153,10 +162,11 @@ public class IntegrationTests
         Assert.NotSame(extra, await Task.WhenAny(extra, Task.Delay(300)));
     }
 
-    [Fact]
-    public async Task ServerKill_ClientsReconnectAfterRestart()
+    [Theory]
+    [ServerKinds]
+    public async Task ServerKill_ClientsReconnectAfterRestart(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync();
+        await using var s = await TestServer.StartAsync(kind);
         var room = NewRoom();
         await using var a = NewClient(s, room); await using var b = NewClient(s, room);
         a.Start(); b.Start();
@@ -172,20 +182,22 @@ public class IntegrationTests
         Assert.Equal(new byte[] { 42 }, await Next(eb));
     }
 
-    [Fact]
-    public async Task PerIpCap_RejectsExcessConnectionsWith429()
+    [Theory]
+    [ServerKinds]
+    public async Task PerIpCap_RejectsExcessConnectionsWith429(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync(0, "--Relay:MaxConnectionsPerIp=2");
+        await using var s = await TestServer.StartAsync(kind, "--Relay:MaxConnectionsPerIp=2");
         using var a = await s.ConnectRawAsync(NewRoom());
         using var b = await s.ConnectRawAsync(NewRoom());
         var ex = await Assert.ThrowsAsync<WebSocketException>(() => s.ConnectRawAsync(NewRoom()));
         Assert.Contains("429", ex.Message);
     }
 
-    [Fact]
-    public async Task RoomId_NeverAppearsInServerLogs_EvenAsPrefix()
+    [Theory]
+    [ServerKinds]
+    public async Task RoomId_NeverAppearsInServerLogs_EvenAsPrefix(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync();
+        await using var s = await TestServer.StartAsync(kind);
         var room = NewRoom();
         using (var a = await s.ConnectRawAsync(room)) { await Task.Delay(200); }
         await Task.Delay(300);
@@ -193,10 +205,11 @@ public class IntegrationTests
         Assert.DoesNotContain(s.Logs.Lines, l => l.Contains(room[..6], StringComparison.Ordinal));
     }
 
-    [Fact]
-    public async Task Payload_NeverAppearsInServerLogs()
+    [Theory]
+    [ServerKinds]
+    public async Task Payload_NeverAppearsInServerLogs(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync();
+        await using var s = await TestServer.StartAsync(kind);
         var room = NewRoom();
         await using var a = NewClient(s, room); await using var b = NewClient(s, room);
         a.Start(); b.Start();
@@ -228,10 +241,11 @@ public class IntegrationTests
         await using var ok2 = new RelayClient(new Uri("ws://127.0.0.1/relay"), room, allowInsecure: true);
     }
 
-    [Fact]
-    public async Task Client_RejectsOversizeSend_AndSendWhileDisconnected()
+    [Theory]
+    [ServerKinds]
+    public async Task Client_RejectsOversizeSend_AndSendWhileDisconnected(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync();
+        await using var s = await TestServer.StartAsync(kind);
         await using var a = NewClient(s, NewRoom());
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await a.SendAsync(new byte[1]));
         a.Start();
@@ -239,10 +253,11 @@ public class IntegrationTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await a.SendAsync(new byte[65537]));
     }
 
-    [Fact]
-    public async Task Client_CancellationEndsReceiveAndDisposeIsClean()
+    [Theory]
+    [ServerKinds]
+    public async Task Client_CancellationEndsReceiveAndDisposeIsClean(ServerKind kind)
     {
-        await using var s = await TestServer.StartAsync();
+        await using var s = await TestServer.StartAsync(kind);
         var a = NewClient(s, NewRoom());
         a.Start();
         await WaitState(a, RelayState.Connected);

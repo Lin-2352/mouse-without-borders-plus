@@ -1,0 +1,316 @@
+//! Relay server: two-peer rooms, binary frames passed through untouched, nothing but event names ever logged.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use tokio::sync::{mpsc, Notify};
+use tokio::time::Instant;
+
+use crate::options::RelayOptions;
+use crate::room_id;
+use crate::token_bucket::TokenBucket;
+
+const CLOSE_NORMAL: u16 = 1000;
+const CLOSE_POLICY: u16 = 1008;
+const CLOSE_BAD_TYPE: u16 = 1003;
+const CLOSE_TOO_BIG: u16 = 1009;
+const QUEUE: usize = 64;
+
+enum Out {
+    Joined,
+    Left,
+    Data(Bytes),
+}
+
+struct Peer {
+    tx: mpsc::Sender<Out>,
+    ready: AtomicBool, // only written under the registry lock
+    kick: Notify,      // a peer that cannot take a forwarded frame in time is dropped
+}
+
+#[derive(Default)]
+struct Inner {
+    rooms: HashMap<String, [Option<Arc<Peer>>; 2]>,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
+struct Registry {
+    opts: RelayOptions,
+    inner: Mutex<Inner>,
+}
+
+impl Registry {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn acquire_ip(&self, ip: IpAddr) -> bool {
+        let mut g = self.lock();
+        let n = g.per_ip.entry(ip).or_insert(0);
+        if *n >= self.opts.max_connections_per_ip {
+            return false;
+        }
+        *n += 1;
+        true
+    }
+
+    fn release_ip(&self, ip: IpAddr) {
+        let mut g = self.lock();
+        if let Some(n) = g.per_ip.get_mut(&ip) {
+            if *n <= 1 {
+                g.per_ip.remove(&ip);
+            } else {
+                *n -= 1;
+            }
+        }
+    }
+
+    /// Err carries the HTTP status to reject with (409 room full, 503 server full).
+    fn join(&self, room: &str, peer: &Arc<Peer>) -> Result<(), StatusCode> {
+        let mut g = self.lock();
+        if !g.rooms.contains_key(room) {
+            if g.rooms.len() >= self.opts.max_rooms {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            g.rooms.insert(room.to_string(), [None, None]);
+        }
+        let slots = g.rooms.get_mut(room).expect("inserted above");
+        match slots.iter_mut().find(|s| s.is_none()) {
+            Some(slot) => {
+                *slot = Some(peer.clone());
+                Ok(())
+            }
+            None => Err(StatusCode::CONFLICT),
+        }
+    }
+
+    fn other(&self, room: &str, me: &Arc<Peer>) -> Option<Arc<Peer>> {
+        let g = self.lock();
+        g.rooms
+            .get(room)?
+            .iter()
+            .flatten()
+            .find(|p| !Arc::ptr_eq(p, me) && p.ready.load(Ordering::SeqCst))
+            .cloned()
+    }
+
+    /// Marks the peer ready; returns the other peer if it is ready too (both are then told).
+    fn mark_ready(&self, room: &str, me: &Arc<Peer>) -> Option<Arc<Peer>> {
+        let g = self.lock();
+        me.ready.store(true, Ordering::SeqCst);
+        g.rooms
+            .get(room)?
+            .iter()
+            .flatten()
+            .find(|p| !Arc::ptr_eq(p, me) && p.ready.load(Ordering::SeqCst))
+            .cloned()
+    }
+
+    /// Removes the peer; returns the remaining peer if both were ready (it must be told).
+    fn leave(&self, room: &str, me: &Arc<Peer>) -> Option<Arc<Peer>> {
+        let mut g = self.lock();
+        let slots = g.rooms.get_mut(room)?;
+        for s in slots.iter_mut() {
+            if s.as_ref().is_some_and(|p| Arc::ptr_eq(p, me)) {
+                *s = None;
+            }
+        }
+        let rest = slots.iter().flatten().next().cloned();
+        if rest.is_none() {
+            g.rooms.remove(room);
+        }
+        rest.filter(|o| o.ready.load(Ordering::SeqCst) && me.ready.load(Ordering::SeqCst))
+    }
+}
+
+/// Everything a connection holds; dropping it (normal end, failed upgrade, panic) frees the slot and the IP count.
+struct Session {
+    reg: Arc<Registry>,
+    ip: IpAddr,
+    room: String,
+    peer: Arc<Peer>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let remaining = self.reg.leave(&self.room, &self.peer);
+        self.reg.release_ip(self.ip);
+        tracing::info!("Peer left a room");
+        if let Some(r) = remaining {
+            let _ = r.tx.try_send(Out::Left);
+        }
+    }
+}
+
+pub fn router(opts: RelayOptions) -> Router {
+    let reg = Arc::new(Registry {
+        opts,
+        inner: Mutex::new(Inner::default()),
+    });
+    Router::new()
+        .route("/healthz", get(|| async { StatusCode::OK }))
+        .route("/relay", get(relay))
+        .with_state(reg)
+}
+
+/// Serve with the peer address available (needed for the per-IP cap).
+pub fn into_service(
+    app: Router,
+) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
+    app.into_make_service_with_connect_info::<SocketAddr>()
+}
+
+async fn relay(
+    State(reg): State<Arc<Registry>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ws: WebSocketUpgrade,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(room) = q.get("room").filter(|r| room_id::is_valid(r)).cloned() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let ip = addr.ip();
+    if !reg.acquire_ip(ip) {
+        tracing::info!("Rejected join: per-IP connection cap");
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    let (tx, rx) = mpsc::channel(QUEUE);
+    let peer = Arc::new(Peer {
+        tx,
+        ready: AtomicBool::new(false),
+        kick: Notify::new(),
+    });
+    if let Err(status) = reg.join(&room, &peer) {
+        reg.release_ip(ip);
+        tracing::info!("Rejected join: {}", status.as_u16());
+        return status.into_response();
+    }
+    let max = reg.opts.max_frame_bytes;
+    let session = Session {
+        reg,
+        ip,
+        room,
+        peer,
+    };
+    // One byte of headroom lets the pump see "max + 1" itself and answer with 1009; anything bigger is refused by the codec.
+    ws.max_message_size(max + 1)
+        .max_frame_size(max + 1)
+        .on_upgrade(move |socket| pump(socket, session, rx))
+}
+
+async fn pump(mut ws: WebSocket, s: Session, mut rx: mpsc::Receiver<Out>) {
+    let opt = s.reg.opts.clone();
+    tracing::info!("Peer joined a room");
+    if let Some(other) = s.reg.mark_ready(&s.room, &s.peer) {
+        let _ = s.peer.tx.try_send(Out::Joined);
+        let _ = other.tx.try_send(Out::Joined);
+    }
+    let start = Instant::now();
+    let now_ms = || start.elapsed().as_millis() as u64;
+    let mut bucket = TokenBucket::new(opt.rate_per_second, opt.burst, now_ms());
+    let mut deadline = Instant::now() + opt.idle_timeout;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {
+                tracing::info!("Closing connection: idle timeout");
+                close(&mut ws, CLOSE_POLICY, "idle timeout").await;
+                return;
+            }
+            _ = s.peer.kick.notified() => return,
+            out = rx.recv() => {
+                let Some(out) = out else { return };
+                let msg = match out {
+                    Out::Joined => Message::Text("joined".into()),
+                    Out::Left => Message::Text("left".into()),
+                    Out::Data(b) => Message::Binary(b),
+                };
+                if !matches!(tokio::time::timeout(opt.send_timeout, ws.send(msg)).await, Ok(Ok(()))) {
+                    tracing::warn!("Send to peer failed; dropping that peer.");
+                    return;
+                }
+            }
+            msg = ws.recv() => {
+                let msg = match msg {
+                    None => return,
+                    Some(Ok(m)) => m,
+                    Some(Err(e)) => {
+                        if e.to_string().contains("too long") {
+                            tracing::info!("Closing connection: frame too large");
+                            close(&mut ws, CLOSE_TOO_BIG, "frame too large").await;
+                        } else {
+                            tracing::debug!("Connection ended abruptly");
+                        }
+                        return;
+                    }
+                };
+                let data = match msg {
+                    Message::Close(_) => {
+                        close(&mut ws, CLOSE_NORMAL, "bye").await;
+                        return;
+                    }
+                    Message::Ping(_) | Message::Pong(_) => continue, // protocol keep-alive: neither counts as activity nor consumes tokens
+                    Message::Text(t) => {
+                        deadline = Instant::now() + opt.idle_timeout;
+                        if t.len() > opt.max_frame_bytes {
+                            close(&mut ws, CLOSE_TOO_BIG, "frame too large").await;
+                            return;
+                        }
+                        if !bucket.try_take(now_ms()) {
+                            tracing::info!("Closing connection: rate limit");
+                            close(&mut ws, CLOSE_POLICY, "rate limit").await;
+                            return;
+                        }
+                        // The only text a client may send is the keep-alive "ping"; it is consumed, never forwarded.
+                        if t.as_str() != "ping" {
+                            close(&mut ws, CLOSE_BAD_TYPE, "binary only").await;
+                            return;
+                        }
+                        continue;
+                    }
+                    Message::Binary(b) => b,
+                };
+                deadline = Instant::now() + opt.idle_timeout;
+                if data.len() > opt.max_frame_bytes {
+                    tracing::info!("Closing connection: frame too large");
+                    close(&mut ws, CLOSE_TOO_BIG, "frame too large").await;
+                    return;
+                }
+                if !bucket.try_take(now_ms()) {
+                    tracing::info!("Closing connection: rate limit");
+                    close(&mut ws, CLOSE_POLICY, "rate limit").await;
+                    return;
+                }
+                if let Some(other) = s.reg.other(&s.room, &s.peer) {
+                    if other.tx.send_timeout(Out::Data(data), opt.send_timeout).await.is_err() {
+                        tracing::warn!("Send to peer failed; dropping that peer.");
+                        other.kick.notify_one();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Sends Close and waits briefly for the client's reply so it sees the code.
+async fn close(ws: &mut WebSocket, code: u16, reason: &'static str) {
+    let _ = ws
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        })))
+        .await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(_)) = ws.recv().await {}
+    })
+    .await;
+}

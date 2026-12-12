@@ -1,0 +1,12 @@
+[package]
+name = "mwbplus-relay"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the MWB+ WebSocket relay (protocol parity with src/plus/Relay)"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"

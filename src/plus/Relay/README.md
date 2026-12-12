@@ -10,6 +10,8 @@ dotnet run --project src/plus/Relay --urls http://127.0.0.1:8080
 
 Endpoint: `/relay?room=<roomId>` (WebSocket). `/healthz` returns 200.
 
+A Rust port with the same protocol and configuration names lives in `src/rust/mwbplus-relay` (`cargo build --release` in `src/rust`; `--urls http://127.0.0.1:8080` and `Relay__*` / `--Relay:*` work the same). `src/plus/Relay.Tests` runs every integration test against both servers (set `MWBPLUS_RELAY_BIN` or build the release binary first; a missing binary fails the Rust-kind tests, it does not skip them).
+
 The server speaks plain `ws://`. Terminate TLS in a reverse proxy (nginx, Caddy, ...) or configure a Kestrel certificate with the standard settings (`Kestrel__Endpoints__Https__Url`, `Kestrel__Certificates__Default__Path`). Clients refuse non-`wss://` URLs unless `allowInsecure` is set. Reverse-proxy access logs record the `?room=` query, so turn them off or strip the query for this path.
 
 ## Protocol
