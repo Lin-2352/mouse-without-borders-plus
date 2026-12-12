@@ -43,6 +43,8 @@ Invalid values stop the server at startup.
 
 ## Docker
 
+> The Dockerfiles (this one and `src/rust/mwbplus-relay/Dockerfile`) have **not been built**: the author's machine has no container engine. Treat them as unverified until you run `docker build` yourself.
+
 ```
 cd src/plus/Relay
 docker build -t mwbplus-relay .
