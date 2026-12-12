@@ -63,7 +63,7 @@ Never render the remote stream into the cable you capture: the audio would loop 
 
 - Application audio only. There is no microphone capture; to send a mic, route it into the cable yourself.
 - Latency is not measured. The jitter buffer targets 20-40 ms plus Opus framing, WASAPI buffers and the network; expect noticeably more than that, and measure it on your own network.
-- Loopback delivers nothing while the cable is silent; the sender fills the gap with silent frames every 10 ms (ordinary Opus frames), so the receiver does not underrun.
+- Loopback delivers nothing while the cable is silent; after 150 ms without captured audio the sender fills the gap with silent frames every 10 ms (ordinary Opus frames). The threshold sits above loopback's own delivery period (about 5 frames every 50 ms), so it never injects silence into playing audio, but the receiver holds less than that, so every silence underruns and re-primes once at its start (and a gap under 150 ms is never filled).
 - No clock-drift correction: sender and receiver sound-card clocks differ slightly, so on long sessions the jitter buffer slowly drifts and eventually drops or conceals a frame.
 - The echo guard only protects within one session; it cannot see a loop through a second session, another cable or Voicemeeter routing.
 - Direct mode: IPv4 listen only, no NAT traversal. The listener locks onto the source of the first valid handshake; later datagrams from other addresses are dropped. A spoofed first handshake can block a session (denial of service) but cannot inject audio, which is authenticated.

@@ -34,11 +34,29 @@ public class SilenceFillerTests
     public void SilenceGapWithoutFillerCausesUnderruns() => Assert.True(RunWithGap(false, 500).Jitter.Underruns > 0);
 
     [Fact]
-    public void SilenceGapOf500MsWithFillerCausesNoUnderruns()
+    public void SilenceGapOf500MsWithFillerUnderrunsOnlyAtItsStartAndKeepsPlaying()
     {
         var b = RunWithGap(true, 500);
-        Assert.Equal(0, b.Jitter.Underruns);
+        // One underrun at the gap's start: the receiver holds less than IdleMs of audio. None later, none on resume.
+        Assert.Equal(1, b.Jitter.Underruns);
         Assert.Equal(0, b.DecodeErrors);
+        // After IdleMs the filler's silent frames keep the receiver playing for the rest of the gap.
+        int unfilled = RunWithGap(false, 500).FramesPlayed;
+        Assert.True(b.FramesPlayed >= unfilled + (500 - SilenceFiller.IdleMs) / 10 - 5, $"played {b.FramesPlayed}, without filler {unfilled}");
+    }
+
+    [Fact]
+    public void LoopbackBurstsOfFiveFramesEvery50MsAreNotFilledWithSilence()
+    {
+        // WasapiLoopbackCapture (100 ms buffer) hands over ~5 frames at once about every 50 ms.
+        var clock = new FakeClock(); var silent = 0;
+        var f = new SilenceFiller(clock, _ => silent++);
+        for (int t = 0; t < 2000; t += 10)
+        {
+            if (t % 50 == 0) for (int i = 0; i < 5; i++) f.NoteRealFrame();
+            clock.Advance(10); f.Tick();
+        }
+        Assert.Equal(0, silent);
     }
 
     [Fact]
@@ -47,7 +65,7 @@ public class SilenceFillerTests
         var clock = new FakeClock(); var n = 0;
         var f = new SilenceFiller(clock, _ => n++);
         f.NoteRealFrame();
-        clock.Advance(20); f.Tick(); Assert.Equal(1, n);
+        clock.Advance(SilenceFiller.IdleMs); f.Tick(); Assert.Equal(1, n);
         clock.Advance(30); f.Tick(); Assert.Equal(4, n);      // 3 frames owed after a 30 ms timer stall
         clock.Advance(5000); f.Tick(); Assert.True(n <= 4 + 11); // long stall: bounded burst, not 500 frames
     }
