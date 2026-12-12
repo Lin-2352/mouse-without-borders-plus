@@ -22,7 +22,7 @@ Measured FFI floor: `mwb_noop` = **3.7 ns** per call (LibraryImport, no argument
 
 ## Verdict summary
 
-- Only one hot-path op passes the rule: **Opus encode** (1.6-1.9x, 75 us per frame saved, about 0.75% of a core).
+- Only one hot-path op passes the rule, and only at the point estimate: **Opus encode** (1.62x same-process; plausible range 1.44x-1.82x from the error bars; 1.38x vs the older baseline figure; 75 us per frame saved, about 0.75% of a core). Needs a quiet-machine rerun before any default change.
 - Everything else (frames, crypto, jitter, SocketStuff, Opus decode and conceal) is either too cheap to matter (5 ns to 306 ns per frame against a 50 us bar) or bound by something other than compute; they stay C#.
 - The Rust relay is a clear footprint win with a throughput deficit that does not matter at audio rates; whether that satisfies "equal-or-better throughput" is the owner's call (see ADR).
 
@@ -36,3 +36,17 @@ Measured FFI floor: `mwb_noop` = **3.7 ns** per call (LibraryImport, no argument
 - **Cold start method.** The baseline poller was quantised to 500 ms by Windows connect retries; the fast-poll rows are the comparable ones. Both are in after.md.
 - **Not benchmarked in Rust** (rows 1-4): "predicted no gain" is an argument from the measured C# cost and the measured FFI floor, not a Rust measurement. Row 4 and the CPU share of SocketStuff are unmeasured.
 - **Rust relay throughput** was not profiled; the cause of 0.6-0.8x is unknown.
+
+## Verification (run on branch rust-perf, 2026-12-12, one Windows 11 laptop, .NET SDK 11.0.100-rc.2, rustc 1.99.1)
+| Gate | Result |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (CMAKE_GENERATOR=Ninja, from src/rust) | clean |
+| `cargo test` | 3 + 8 passed |
+| `cargo build --release` | ok (mwbplus_native.dll, mwbplus-relay.exe) |
+| `dotnet build -c Release -warnaserror` (App, UnitTests, Audio/Relay/AudioApp/Tunnel tests, bench) | 0 warnings, 0 errors |
+| `dotnet test` MWB UnitTests | 300 passed, 1 skipped (283 upstream + 17 new) |
+| `dotnet test` Audio / Relay (both server kinds) / AudioApp / Tunnel | 54 / 43 / 42 / 39 passed |
+| Audio.Tests with `MWBPLUS_OPUS=native` | 54 passed |
+| `dotnet format --verify-no-changes` on src/plus/*, bench | clean. Upstream app: not reformatted (no .editorconfig vendored) |
+
+Unverified: anything on real hardware (two laptops, campus WiFi, VB-CABLE audio, real MWB sessions, feel of `LowLatencyInput`); quiet-machine benchmark rerun; Rust relay write-path throughput.

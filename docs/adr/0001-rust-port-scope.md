@@ -43,7 +43,7 @@ Measured on one laptop with loopback and no audio hardware: P/Invoke floor 3.7 n
 
 | Piece | Recommendation | Reason |
 |---|---|---|
-| Native Opus (encode) | **Keep, opt-in only** | Passes the rule: 1.62x including FFI, 75 us per 10 ms frame, about 0.75% of a core freed. |
+| Native Opus (encode) | **Keep, opt-in only** | Passes the rule at the point estimate only: 1.62x including FFI (error ranges 196.1 +/- 12.5 us vs 121.0 +/- 6.4 us give 1.44x to 1.82x; 1.38x against the older baseline.md figure), 75 us per 10 ms frame, about 0.75% of a core freed. Confirm on a quiet machine before any default flip. |
 | Native Opus (decode, conceal) | **Keep, opt-in only** (revert is also defensible, option D) | Fail the cost clause (under 50 us, under 1% core) so they are not justified on speed; they are retained because the switch is per codec instance and removing them saves no maintenance of note. This is a judgement call, not a rule pass. |
 | Rust relay | **Keep as opt-in alternative; do not replace the C# relay yet** | Footprint 7.6x cold start, 7.9x idle RSS, 2.5x loaded RSS; latency equal or better; but strict "equal-or-better throughput" fails (0.61-0.77x, cause not profiled). If the owner reads the criterion as latency-or-throughput, it passes. Deploying it is outside this plan. |
 | Frames, crypto, jitter, SocketStuff | **Stay C#** | Predicted no gain: baseline ns 5-306 vs FFI 3.7 ns; far below 50 us / 1%. |
