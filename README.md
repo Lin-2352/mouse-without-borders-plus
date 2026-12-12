@@ -24,15 +24,24 @@ Upstream snapshot: PowerToys `13ce65c1e76bf32f82c92095f1dbbade47567526`.
 
 ## Build and test
 
+Prerequisites (Windows): .NET SDK (developed on 11.0.100-rc.2; the app targets net11.0-windows, `src/plus` and `bench` follow `src/plus/Directory.Build.props`), Rust (rustup, stable-msvc toolchain), CMake and Ninja on PATH (libopus is built from source; `src/rust/.cargo/config.toml` selects the Ninja generator).
+
+Order matters: build the Rust artifacts first, because `Audio.Tests` (native Opus parity) and `Relay.Tests` (Rust relay server kind) fail loudly when they are missing.
+
 ```
+cd src/rust && cargo build --release && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check && cd ../..
 dotnet build src/modules/MouseWithoutBorders/App/MouseWithoutBorders.csproj -c Release
 dotnet test src/modules/MouseWithoutBorders/MouseWithoutBorders.UnitTests
 dotnet test src/plus/Relay.Tests
-dotnet test src/plus/Audio.Tests
+dotnet test src/plus/Audio.Tests          # also: MWBPLUS_OPUS=native dotnet test src/plus/Audio.Tests
 dotnet test src/plus/AudioApp.Tests
 dotnet test src/plus/Tunnel.Tests
+dotnet run -c Release --project bench/MwbPlus.Benchmarks -- --help   # benchmarks, see docs/bench
 ```
-Requires the .NET SDK (developed on 11.0.100-rc.2; app targets net11.0-windows, `src/plus` targets net10.0).
+
+## Opt-in settings (no UI yet)
+
+`LowLatencyInput` (skip the 10 ms sleep after each mouse-button/key release) and `LatencyProbe` (log hook send-path timing every 30 s) are off by default. Enable them by setting `"properties": { "LowLatencyInput": { "value": true } }` in the module's `settings.json` under `%APPDATA%\MouseWithoutBordersPlus` (the file appears after the first run; the exact subfolder follows the PowerToys layout, so search for `settings.json` there). Native Opus: set env `MWBPLUS_OPUS=native`.
 
 ## Security notes
 

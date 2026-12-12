@@ -1,0 +1,3 @@
+[env]
+# cmake 3.29 does not know the installed Visual Studio generator; Ninja is needed to build libopus (audiopus_sys).
+CMAKE_GENERATOR = "Ninja"
