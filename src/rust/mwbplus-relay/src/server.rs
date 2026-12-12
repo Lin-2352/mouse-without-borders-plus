@@ -25,6 +25,8 @@ const CLOSE_POLICY: u16 = 1008;
 const CLOSE_BAD_TYPE: u16 = 1003;
 const CLOSE_TOO_BIG: u16 = 1009;
 const QUEUE: usize = 64;
+/// Server keep-alive Ping, as the C# relay's WebSocketOptions.KeepAliveInterval.
+const KEEP_ALIVE: Duration = Duration::from_secs(20);
 
 enum Out {
     Joined,
@@ -230,8 +232,15 @@ async fn pump(mut ws: WebSocket, s: Session, mut rx: mpsc::Receiver<Out>) {
     let now_ms = || start.elapsed().as_millis() as u64;
     let mut bucket = TokenBucket::new(opt.rate_per_second, opt.burst, now_ms());
     let mut deadline = Instant::now() + opt.idle_timeout;
+    let mut keep_alive = tokio::time::interval_at(Instant::now() + KEEP_ALIVE, KEEP_ALIVE);
     loop {
         tokio::select! {
+            _ = keep_alive.tick() => {
+                if !matches!(tokio::time::timeout(opt.send_timeout, ws.send(Message::Ping(Bytes::new()))).await, Ok(Ok(()))) {
+                    tracing::debug!("Keep-alive ping failed");
+                    return;
+                }
+            }
             _ = tokio::time::sleep_until(deadline) => {
                 tracing::info!("Closing connection: idle timeout");
                 close(&mut ws, CLOSE_POLICY, "idle timeout").await;
@@ -255,7 +264,7 @@ async fn pump(mut ws: WebSocket, s: Session, mut rx: mpsc::Receiver<Out>) {
                     None => return,
                     Some(Ok(m)) => m,
                     Some(Err(e)) => {
-                        if e.to_string().contains("too long") {
+                        if is_too_big(e) {
                             tracing::info!("Closing connection: frame too large");
                             close(&mut ws, CLOSE_TOO_BIG, "frame too large").await;
                         } else {
@@ -312,6 +321,16 @@ async fn pump(mut ws: WebSocket, s: Session, mut rx: mpsc::Receiver<Out>) {
     }
 }
 
+/// The codec refuses a message over the size limit with a capacity error; anything else is a broken connection.
+fn is_too_big(e: axum::Error) -> bool {
+    matches!(
+        e.into_inner().downcast::<tungstenite::Error>().map(|b| *b),
+        Ok(tungstenite::Error::Capacity(
+            tungstenite::error::CapacityError::MessageTooLong { .. }
+        ))
+    )
+}
+
 /// Sends Close and waits briefly for the client's reply so it sees the code.
 async fn close(ws: &mut WebSocket, code: u16, reason: &'static str) {
     let _ = ws
@@ -338,6 +357,54 @@ mod tests {
             kick: Notify::new(),
         });
         (p, rx)
+    }
+
+    #[test]
+    fn oversize_is_detected_by_the_capacity_variant_not_by_text() {
+        let cap = axum::Error::new(tungstenite::Error::Capacity(
+            tungstenite::error::CapacityError::MessageTooLong {
+                size: 10,
+                max_size: 1,
+            },
+        ));
+        assert!(is_too_big(cap));
+        assert!(!is_too_big(axum::Error::new(std::io::Error::other(
+            "frame too long"
+        ))));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn server_sends_a_keep_alive_ping_every_20_seconds() {
+        use futures_util::StreamExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, into_service(router(RelayOptions::default())))
+                .await
+                .unwrap();
+        });
+        let url = format!("ws://{addr}/relay?room={}", "A".repeat(room_id::LENGTH));
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        // Paused only after the real-socket handshake, so auto-advance cannot fire timers mid-handshake.
+        tokio::time::pause();
+        let t0 = Instant::now();
+        for n in 1..=2u32 {
+            let msg = tokio::time::timeout(Duration::from_secs(60), ws.next())
+                .await
+                .expect("no ping within 60 s")
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(msg, tokio_tungstenite::tungstenite::Message::Ping(_)),
+                "{msg:?}"
+            );
+            let e = t0.elapsed();
+            let want = Duration::from_secs(20) * n;
+            assert!(
+                e + Duration::from_secs(1) >= want && e <= want + Duration::from_secs(1),
+                "ping {n} at {e:?}"
+            );
+        }
     }
 
     #[tokio::test]

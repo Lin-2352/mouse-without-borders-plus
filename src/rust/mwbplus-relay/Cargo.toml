@@ -10,3 +10,10 @@ axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
+# Same version axum uses, so its error can be downcast to the capacity variant.
+tungstenite = "0.29"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", default-features = false }

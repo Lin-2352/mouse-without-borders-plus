@@ -377,9 +377,12 @@ name = "mwbplus-relay"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "tungstenite",
 ]
 
 [[package]]

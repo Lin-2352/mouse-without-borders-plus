@@ -119,6 +119,53 @@ public class IntegrationTests
 
     [Theory]
     [ServerKinds]
+    public async Task OversizeFrame_WellOverLimit_ClosesWith1009(ServerKind kind)
+    {
+        // max + 10 is refused by the server's codec itself (not by its own length check); it must still answer 1009.
+        await using var s = await TestServer.StartAsync(kind, "--Relay:MaxFrameBytes=1024");
+        using var a = await s.ConnectRawAsync(NewRoom());
+        await a.SendAsync(new byte[1034], WebSocketMessageType.Binary, true, CancellationToken.None);
+        Assert.Equal(WebSocketCloseStatus.MessageTooBig, await ReadUntilClose(a));
+    }
+
+    [Theory]
+    [ServerKinds]
+    public async Task LeftNotice_ReachesASurvivorThatStoppedReading(ServerKind kind)
+    {
+        await using var s = await TestServer.StartAsync(kind, "--Relay:SendTimeout=00:00:30", "--Relay:RatePerSecond=1000000", "--Relay:Burst=1000000");
+        var room = NewRoom();
+        using var b = await s.ConnectRawAsync(room); // the survivor: reads nothing until A is gone
+        var a = await s.ConnectRawAsync(room);
+        var frame = new byte[64 * 1024];
+        var stalled = false;
+        for (var i = 0; i < 20_000 && !stalled; i++)
+        {
+            // A send that cannot finish in 1 s means back-pressure reached the relay's path to B; cancelling it aborts A.
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            try { await a.SendAsync(frame, WebSocketMessageType.Binary, true, cts.Token); }
+            catch (OperationCanceledException) { stalled = true; }
+        }
+        Assert.True(stalled, "sender never stalled");
+        a.Abort();
+        a.Dispose();
+
+        var buf = new byte[128 * 1024];
+        var binary = 0;
+        using var rcts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        while (true)
+        {
+            var n = 0;
+            ValueWebSocketReceiveResult r;
+            do { r = await b.ReceiveAsync(buf.AsMemory(n), rcts.Token); n += r.Count; } while (!r.EndOfMessage);
+            Assert.NotEqual(WebSocketMessageType.Close, r.MessageType);
+            if (r.MessageType == WebSocketMessageType.Binary) { binary++; continue; }
+            if (Encoding.UTF8.GetString(buf, 0, n) == "left") break;
+        }
+        Assert.True(binary > 0);
+    }
+
+    [Theory]
+    [ServerKinds]
     public async Task RateLimit_ClosesConnection(ServerKind kind)
     {
         await using var s = await TestServer.StartAsync(kind, "--Relay:RatePerSecond=1", "--Relay:Burst=5");
