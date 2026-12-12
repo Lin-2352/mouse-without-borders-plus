@@ -442,7 +442,8 @@ internal static class Common
             else
             {
                 bool done = false;
-                TaskCompletionSource signal = blocking && Setting.Values.LowLatencyInput ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+                // Not disposed: the callback may still be inside Set() when the waiter wakes and returns.
+                ManualResetEventSlim signal = blocking && Setting.Values.LowLatencyInput ? new() : null;
 
                 try
                 {
@@ -459,7 +460,7 @@ internal static class Common
                         finally
                         {
                             done = true;
-                            _ = signal?.TrySetResult();
+                            signal?.Set();
                         }
                     };
                     _ = form.BeginInvoke(callback);
@@ -467,7 +468,7 @@ internal static class Common
                 catch (Exception e)
                 {
                     done = true;
-                    _ = signal?.TrySetResult();
+                    signal?.Set();
                     Logger.Log(e);
                 }
 
@@ -477,7 +478,7 @@ internal static class Common
 
                     if (signal != null)
                     {
-                        UiWait.Signalled(signal.Task, pump, Application.DoEvents);
+                        UiWait.Signalled(signal, pump, Application.DoEvents);
                     }
                     else
                     {

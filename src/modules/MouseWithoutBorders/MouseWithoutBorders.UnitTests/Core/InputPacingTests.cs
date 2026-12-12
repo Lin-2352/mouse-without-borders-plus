@@ -95,7 +95,7 @@ public sealed class InputPacingTests
     [DataRow(true)]
     public void SignalledWaitReturnsPromptlyAfterSignal(bool pump)
     {
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var done = new ManualResetEventSlim();
         long setAt = 0;
         using var started = new ManualResetEventSlim();
         var setter = new System.Threading.Thread(() =>
@@ -103,12 +103,12 @@ public sealed class InputPacingTests
             started.Set();
             System.Threading.Thread.Sleep(30);
             setAt = Stopwatch.GetTimestamp();
-            done.TrySetResult();
+            done.Set();
         });
         int pumps = 0;
         setter.Start();
         started.Wait();
-        UiWait.Signalled(done.Task, pump, () => pumps++);
+        UiWait.Signalled(done, pump, () => pumps++);
         double lagMs = (Stopwatch.GetTimestamp() - Volatile.Read(ref setAt)) * 1000.0 / Stopwatch.Frequency;
         setter.Join();
         Console.WriteLine($"SIGNAL set->return pump={pump}: {lagMs:F3} ms, pumps={pumps}");
@@ -119,10 +119,60 @@ public sealed class InputPacingTests
         }
     }
 
+    // A wait that pumps on an STA thread dispatches cross-thread SendMessage calls (low-level hook callbacks
+    // arrive the same way), re-entering the waiter; the legacy Thread.Sleep slices never did.
+    [TestMethod]
+    public void SignalledWaitDoesNotDispatchCrossThreadSentMessagesOnSta()
+    {
+        bool dispatchedDuringWait = true;
+        Exception? failure = null;
+        var sta = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                var window = new SentMessageRecorder();
+                window.CreateHandle(new System.Windows.Forms.CreateParams());
+                IntPtr handle = window.Handle;
+                using var done = new ManualResetEventSlim();
+                var sender = new System.Threading.Thread(() =>
+                {
+                    System.Threading.Thread.Sleep(20);
+                    _ = NativeMethods.SendMessage(handle, SentMessageRecorder.Probe, IntPtr.Zero, IntPtr.Zero);
+                });
+                var setter = new System.Threading.Thread(() =>
+                {
+                    System.Threading.Thread.Sleep(200);
+                    done.Set();
+                });
+                sender.Start();
+                setter.Start();
+                UiWait.Signalled(done, false, () => Assert.Fail("no pump expected"));
+                dispatchedDuringWait = window.Received;
+                while (!sender.Join(1))
+                {
+                    System.Windows.Forms.Application.DoEvents();
+                }
+
+                setter.Join();
+                window.DestroyHandle();
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        sta.Join();
+        Assert.IsNull(failure, failure?.ToString());
+        Assert.IsFalse(dispatchedDuringWait, "the wait must not dispatch messages sent from another thread");
+    }
+
     [TestMethod]
     public void SignalledWaitAlreadyCompleteDoesNotPump()
     {
-        UiWait.Signalled(Task.CompletedTask, true, () => Assert.Fail("no pump expected"));
+        using var done = new ManualResetEventSlim(true);
+        UiWait.Signalled(done, true, () => Assert.Fail("no pump expected"));
     }
 
     [TestMethod]
@@ -166,6 +216,62 @@ public sealed class InputPacingTests
         Assert.AreEqual(2, reports.Count);
         CollectionAssert.AreEquivalent(new long[] { 9, 10 }, reports[1].Samples);
         Assert.AreEqual(10, reports[1].Max);
+    }
+
+    [TestMethod]
+    public void ProbeTimerReportsPendingSamplesWhenInputGoesIdle()
+    {
+        var reports = new List<(long[] Samples, long Max, long Total)>();
+        var probe = new LatencyProbe(4, 100, (s, max, total) => reports.Add((s, max, total)));
+
+        probe.Record(1000, 1010); // window starts at 1010
+        probe.Tick(1050, true);
+        Assert.AreEqual(0, reports.Count, "interval not elapsed yet");
+
+        probe.Tick(1110, true); // no further input, the timer still reports
+        Assert.AreEqual(1, reports.Count);
+        CollectionAssert.AreEqual(new long[] { 10 }, reports[0].Samples);
+        Assert.AreEqual(10, reports[0].Max);
+        Assert.AreEqual(1, reports[0].Total);
+
+        probe.Tick(1500, true);
+        Assert.AreEqual(1, reports.Count, "an empty window is not reported");
+
+        probe.Record(2000, 2004); // a new window starts at the next sample, not at the last report
+        probe.Tick(2050, true);
+        Assert.AreEqual(1, reports.Count);
+        probe.Tick(2104, true);
+        Assert.AreEqual(2, reports.Count);
+        CollectionAssert.AreEqual(new long[] { 4 }, reports[1].Samples);
+    }
+
+    [TestMethod]
+    public void ProbeDropsOldSamplesWhenReEnabled()
+    {
+        var reports = new List<(long[] Samples, long Max, long Total)>();
+        var probe = new LatencyProbe(4, 100, (s, max, total) => reports.Add((s, max, total)));
+
+        probe.Record(1000, 1090);
+        probe.Tick(1020, false); // disabled before the window closed
+        probe.Tick(1030, true); // re-enabled: the old sample must not leak into the next report
+        probe.Record(1040, 1043);
+        probe.Tick(1200, true);
+
+        Assert.AreEqual(1, reports.Count);
+        CollectionAssert.AreEqual(new long[] { 3 }, reports[0].Samples);
+        Assert.AreEqual(3, reports[0].Max);
+        Assert.AreEqual(1, reports[0].Total);
+    }
+
+    [TestMethod]
+    public void ProbeTickWhileDisabledNeverReports()
+    {
+        var reports = new List<(long[] Samples, long Max, long Total)>();
+        var probe = new LatencyProbe(4, 100, (s, max, total) => reports.Add((s, max, total)));
+        probe.Record(1000, 1010);
+        probe.Tick(5000, false);
+        probe.Tick(9000, false);
+        Assert.AreEqual(0, reports.Count);
     }
 
     [TestMethod]
@@ -243,5 +349,22 @@ public sealed class InputPacingTests
         settings.LatencyProbe = true;
         Assert.IsTrue(original.Properties.LowLatencyInput);
         Assert.IsTrue(original.Properties.LatencyProbe);
+    }
+}
+
+internal sealed class SentMessageRecorder : System.Windows.Forms.NativeWindow
+{
+    internal const int Probe = 0x0400;
+
+    internal volatile bool Received;
+
+    protected override void WndProc(ref System.Windows.Forms.Message m)
+    {
+        if (m.Msg == Probe)
+        {
+            Received = true;
+        }
+
+        base.WndProc(ref m);
     }
 }

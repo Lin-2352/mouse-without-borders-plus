@@ -5,19 +5,21 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.Threading;
 using System.Threading.Tasks;
+
+using MouseWithoutBorders.Class;
 
 namespace MouseWithoutBorders.Core;
 
 // Records how long the input hook callback spends in SkSend plus release pacing (opt-in via the LatencyProbe setting).
-// Single writer: both low-level hooks run on the input callback thread, so Record takes no lock.
+// Both hooks record on the input callback thread; a 1 s timer thread flushes idle windows, hence the (uncontended) lock.
 internal sealed class LatencyProbe
 {
-    internal static readonly LatencyProbe Shared = new(
-        4096,
-        30 * Stopwatch.Frequency,
-        (samples, max, total) => Task.Run(() => Logger.Log(Summarize(samples, max, total, Stopwatch.Frequency))));
+    // Created on the first Record, so the timer only exists once the probe has been switched on.
+    internal static readonly LatencyProbe Shared = CreateShared();
 
+    private readonly Lock gate = new();
     private readonly long[] ring;
     private readonly long intervalTicks;
     private readonly Action<long[], long, long> report;
@@ -26,6 +28,7 @@ internal sealed class LatencyProbe
     private long total;
     private long max;
     private long windowStart = -1;
+    private Timer flushTimer;
 
     internal LatencyProbe(int capacity, long intervalTicks, Action<long[], long, long> report)
     {
@@ -37,27 +40,86 @@ internal sealed class LatencyProbe
     internal void Record(long startTimestamp, long endTimestamp)
     {
         long elapsed = endTimestamp - startTimestamp;
+        long[] snapshot = null;
+        long snapshotMax = 0;
+        long snapshotTotal = 0;
 
-        if (windowStart < 0)
+        lock (gate)
         {
-            windowStart = endTimestamp;
+            if (windowStart < 0)
+            {
+                windowStart = endTimestamp;
+            }
+
+            ring[next] = elapsed;
+            next = (next + 1) % ring.Length;
+            count = Math.Min(count + 1, ring.Length);
+            total++;
+            max = Math.Max(max, elapsed);
+
+            if (endTimestamp - windowStart >= intervalTicks)
+            {
+                snapshot = TakeWindow(out snapshotMax, out snapshotTotal);
+                windowStart = endTimestamp;
+            }
         }
 
-        ring[next] = elapsed;
-        next = (next + 1) % ring.Length;
-        count = Math.Min(count + 1, ring.Length);
-        total++;
-        max = Math.Max(max, elapsed);
-
-        if (endTimestamp - windowStart >= intervalTicks)
+        if (snapshot != null)
         {
-            long[] snapshot = new long[count];
-            Array.Copy(ring, snapshot, count);
-            report(snapshot, max, total);
-            count = next = 0;
-            total = max = 0;
-            windowStart = endTimestamp;
+            report(snapshot, snapshotMax, snapshotTotal);
         }
+    }
+
+    // Timer path: report a window that has elapsed even when no further input arrives. While the probe is off the
+    // pending samples are dropped, so a re-enabled probe starts clean.
+    // shortcut: an off-on toggle faster than one tick keeps the old samples; track a setting generation if that matters.
+    internal void Tick(long now, bool enabled)
+    {
+        long[] snapshot = null;
+        long snapshotMax = 0;
+        long snapshotTotal = 0;
+
+        lock (gate)
+        {
+            if (!enabled)
+            {
+                _ = TakeWindow(out _, out _);
+                windowStart = -1;
+                return;
+            }
+
+            if (total > 0 && now - windowStart >= intervalTicks)
+            {
+                snapshot = TakeWindow(out snapshotMax, out snapshotTotal);
+                windowStart = -1;
+            }
+        }
+
+        if (snapshot != null)
+        {
+            report(snapshot, snapshotMax, snapshotTotal);
+        }
+    }
+
+    private static LatencyProbe CreateShared()
+    {
+        var probe = new LatencyProbe(
+            4096,
+            30 * Stopwatch.Frequency,
+            (samples, max, total) => Task.Run(() => Logger.Log(Summarize(samples, max, total, Stopwatch.Frequency))));
+        probe.flushTimer = new Timer(_ => probe.Tick(Stopwatch.GetTimestamp(), Setting.Values.LatencyProbe), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        return probe;
+    }
+
+    private long[] TakeWindow(out long windowMax, out long windowTotal)
+    {
+        long[] snapshot = new long[count];
+        Array.Copy(ring, snapshot, count);
+        windowMax = max;
+        windowTotal = total;
+        count = next = 0;
+        total = max = 0;
+        return snapshot;
     }
 
     // Nearest-rank percentiles; the input array is not modified.
