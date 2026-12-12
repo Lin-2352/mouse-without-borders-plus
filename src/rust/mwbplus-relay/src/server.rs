@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use futures_util::SinkExt;
+use futures_util::{Sink, SinkExt};
 use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 
@@ -264,17 +264,7 @@ async fn pump(mut ws: WebSocket, s: Session, mut rx: mpsc::Receiver<Out>) {
             _ = s.peer.kick.notified() => return,
             out = rx.recv() => {
                 let Some(out) = out else { return };
-                // Feed what is already queued and flush once: one socket write per burst instead of one per frame.
-                // The send timeout now covers the whole batch (at most QUEUE + 1 frames).
-                let batch = async {
-                    ws.feed(message(out)).await?;
-                    for _ in 0..QUEUE {
-                        let Ok(next) = rx.try_recv() else { break };
-                        ws.feed(message(next)).await?;
-                    }
-                    ws.flush().await
-                };
-                if !matches!(tokio::time::timeout(opt.send_timeout, batch).await, Ok(Ok(()))) {
+                if !send_batch(&mut ws, out, &mut rx, opt.send_timeout).await {
                     tracing::warn!("Send to peer failed; dropping that peer.");
                     return;
                 }
@@ -339,6 +329,34 @@ async fn pump(mut ws: WebSocket, s: Session, mut rx: mpsc::Receiver<Out>) {
             }
         }
     }
+}
+
+/// Feeds `first` and what is already queued (at most QUEUE more), then flushes once: one socket write per burst
+/// instead of one per frame. Like the C# relay, `limit` applies to each frame (and to the flush), not to the whole
+/// batch. False when a send fails or times out.
+async fn send_batch<S: Sink<Message> + Unpin>(
+    ws: &mut S,
+    first: Out,
+    rx: &mut mpsc::Receiver<Out>,
+    limit: Duration,
+) -> bool {
+    if !within(limit, ws.feed(message(first))).await {
+        return false;
+    }
+    for _ in 0..QUEUE {
+        let Ok(next) = rx.try_recv() else { break };
+        if !within(limit, ws.feed(message(next))).await {
+            return false;
+        }
+    }
+    within(limit, ws.flush()).await
+}
+
+async fn within<E>(
+    limit: Duration,
+    send: impl std::future::Future<Output = Result<(), E>>,
+) -> bool {
+    matches!(tokio::time::timeout(limit, send).await, Ok(Ok(())))
 }
 
 fn message(out: Out) -> Message {
@@ -428,6 +446,41 @@ mod tests {
         // Only a lower bound: auto-advance may skip past later timers while the real socket is read.
         let e = t0.elapsed();
         assert!(e >= Duration::from_secs(19), "first ping too early: {e:?}");
+    }
+
+    /// A sink whose every send takes `each`.
+    fn slow_sink(each: Duration) -> impl Sink<Message, Error = std::io::Error> + Unpin {
+        Box::pin(futures_util::sink::unfold(
+            (),
+            move |(), _: Message| async move {
+                tokio::time::sleep(each).await;
+                Ok(())
+            },
+        ))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_timeout_applies_per_frame_not_per_batch() {
+        let (tx, mut rx) = mpsc::channel(QUEUE);
+        for _ in 0..2 {
+            tx.try_send(Out::Data(Bytes::from_static(b"x"))).unwrap();
+        }
+        // Three frames of 600 ms each: every one is within the 1 s limit, the batch as a whole is not.
+        let mut ws = slow_sink(Duration::from_millis(600));
+        let first = Out::Data(Bytes::from_static(b"x"));
+        assert!(send_batch(&mut ws, first, &mut rx, Duration::from_secs(1)).await);
+        assert!(
+            rx.try_recv().is_err(),
+            "the whole queue went out in one batch"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_slower_than_the_send_timeout_drops_the_peer() {
+        let (_tx, mut rx) = mpsc::channel(QUEUE);
+        let mut ws = slow_sink(Duration::from_secs(2));
+        let first = Out::Data(Bytes::from_static(b"x"));
+        assert!(!send_batch(&mut ws, first, &mut rx, Duration::from_secs(1)).await);
     }
 
     #[tokio::test]
