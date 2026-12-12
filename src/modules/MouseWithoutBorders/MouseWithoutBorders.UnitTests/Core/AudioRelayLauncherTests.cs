@@ -178,6 +178,23 @@ public sealed class AudioRelayLauncherTests
     }
 
     [TestMethod]
+    public void ExitReportsTheErrorLineNotTheDeviceListAfterIt()
+    {
+        var runner = new FakeRunner();
+        var launcher = Create(runner);
+        Assert.IsNull(launcher.Start(Exe, Args));
+        var process = runner.Started[0].Process;
+
+        process.OnLine("error: no virtual cable (CABLE/Voicemeeter) output found; install VB-CABLE or pass --capture <device>. Devices:");
+        process.OnLine("  Speakers (Realtek(R) Audio)  (default)");
+        process.OnLine("  Speakers (USB)");
+        process.OnExit(1);
+
+        StringAssert.StartsWith(launcher.LastError, "error: no virtual cable");
+        StringAssert.StartsWith(launcher.Status, "Audio relay exited (1) error: no virtual cable");
+    }
+
+    [TestMethod]
     public void StatusLineUpdatesShortTooltip()
     {
         var runner = new FakeRunner();

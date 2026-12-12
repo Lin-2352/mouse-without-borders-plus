@@ -16,7 +16,8 @@ namespace MouseWithoutBorders.Core;
 // Both hooks record on the input callback thread; a 1 s timer thread flushes idle windows, hence the (uncontended) lock.
 internal sealed class LatencyProbe
 {
-    // Created on the first Record, so the timer only exists once the probe has been switched on.
+    // The timer starts with the type, which the JIT may initialise before the probe is first switched on;
+    // while the probe is off each tick only clears an empty window.
     internal static readonly LatencyProbe Shared = CreateShared();
 
     private readonly Lock gate = new();

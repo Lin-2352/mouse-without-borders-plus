@@ -72,7 +72,7 @@ internal sealed partial class AudioRelayLauncher
         }
     }
 
-    // The last non-status line the child printed (its error message when it exits early).
+    // The child's first "error:" line, else the last non-status line it printed (why it exited early).
     internal string LastError { get; private set; }
 
     internal static string ResolveExe(string setting, string appDirectory) =>
@@ -223,7 +223,12 @@ internal sealed partial class AudioRelayLauncher
 
             if (tip == null)
             {
-                LastError = line.Trim();
+                // Keep an "error:" line; mwbplus-audio prints a device list after it.
+                if (LastError == null || !LastError.StartsWith("error", StringComparison.OrdinalIgnoreCase))
+                {
+                    LastError = line.Trim();
+                }
+
                 return;
             }
 
