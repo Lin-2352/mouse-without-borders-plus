@@ -16,7 +16,7 @@ Upstream snapshot: PowerToys `13ce65c1e76bf32f82c92095f1dbbade47567526`.
 
 ## Not done yet
 
-- Latency improvements inside the Mouse Without Borders app (plan: measure first, then remove 1 ms polling loops and coalesce mouse moves).
+- Real-world latency improvement is unproven. Opt-in `LowLatencyInput` (skips a 10 ms sleep after every mouse-button/key release on the input-hook thread) and `LatencyProbe` settings exist on branch `rust-perf`; both are off by default and have no UI toggle (edit the settings JSON). Their effect with two real laptops is unmeasured.
 - Keyboard/mouse/clipboard over the relay (`mwbplus-tunnel`) is not yet tried with two real laptops on campus WiFi. Fallback for input: a mesh VPN such as Tailscale.
 - Audio settings inside the app UI.
 - Hosting the relay: you deploy it yourself (`src/plus/Relay/README.md`).
@@ -37,3 +37,16 @@ Requires the .NET SDK (developed on 11.0.100-rc.2; app targets net11.0-windows, 
 ## Security notes
 
 Use a separate random key for audio (`mwbplus-audio --gen-key`) and another for the tunnel (`mwbplus-tunnel --gen-key`); never reuse your Mouse Without Borders security key. The relay only forwards ciphertext, but treat it as untrusted.
+
+## FAQ
+
+**Does Mouse Without Borders work on campus or university WiFi?**
+Often not directly: many campus networks isolate clients, so laptops cannot reach each other. This fork adds `mwbplus-tunnel`, which carries Mouse Without Borders keyboard, mouse and clipboard traffic through a relay both laptops connect out to. It is tested on loopback only; real campus networks are unverified.
+
+**Can I share audio between two Windows laptops?**
+`mwbplus-audio` streams audio both ways (Opus, encrypted) over direct UDP or the relay. Play to a virtual cable such as VB-CABLE so the local speakers stay silent and the other laptop plays it. Real-device behaviour is unverified.
+
+**Is it faster than Microsoft's Mouse Without Borders?**
+Not proven. An opt-in `LowLatencyInput` setting removes a 10 ms sleep after each button/key release; its real-world effect is unmeasured. See `docs/RUST_FEASIBILITY.md` for benchmark numbers.
+
+**Is it safe?** The relay only forwards ciphertext. Use a separate key for audio and the tunnel; never reuse your Mouse Without Borders security key.
