@@ -34,6 +34,9 @@
     </AssemblyAttribute>
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="MwbPlus.Benchmarks" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Remove="Resources\**" />
     <Compile Remove="Service\**" />
     <Compile Remove="Helper\**" />
