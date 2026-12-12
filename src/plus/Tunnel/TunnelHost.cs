@@ -8,11 +8,13 @@ namespace MwbPlus.Tunnel;
 
 /// <summary>Listens on the local ports and runs one tunnel session at a time over the relay: wait for the peer, handshake,
 /// carry streams until the peer goes away (or restarts, or a fault), close every stream, repeat.</summary>
-public sealed class TunnelHost(TunnelOptions options, IFrameTransport transport, Action<string> log)
+public sealed class TunnelHost(TunnelOptions options, IFrameTransport transport, Action<string> log, TimeProvider? time = null)
 {
-    static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(50), AfterFault = TimeSpan.FromSeconds(2);
+    static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(50), AfterFault = TimeSpan.FromSeconds(2), NoPeerHintAfter = TimeSpan.FromSeconds(30);
     volatile TunnelSession? _session;
     int _endedAuthFailures;
+    readonly TimeProvider _time = time ?? TimeProvider.System;
+    long _noPeerSince = (time ?? TimeProvider.System).GetTimestamp(); // reset whenever a peer is present
 
     public TunnelSession? Session => _session;
     public int TotalAuthFailures => Volatile.Read(ref _endedAuthFailures) + (_session?.AuthFailures ?? 0);
@@ -25,9 +27,12 @@ public sealed class TunnelHost(TunnelOptions options, IFrameTransport transport,
     {
         var st = transport.State;
         var s = _session;
+        if (st == RelayState.PeerPresent) Volatile.Write(ref _noPeerSince, _time.GetTimestamp());
         var line = $"[tunnel] relay={st} peer={(st == RelayState.PeerPresent ? "yes" : "no")} session={(s == null ? "down" : s.Verified ? "up" : "verifying")}";
         if (s != null) line += $" streams={s.ActiveStreams} opened={s.StreamsOpened} refused={s.Refused} sent={s.BytesSent}B recv={s.BytesReceived}B";
         if (st == RelayState.Connected) line += " (waiting for the other tunnel: same key and relay URL on both PCs?)";
+        if (st != RelayState.PeerPresent && _time.GetElapsedTime(Volatile.Read(ref _noPeerSince)) >= NoPeerHintAfter)
+            line += " no peer yet: check that both sides use the same key and relay URL";
         if (TotalAuthFailures > 0) line += $" AUTH-FAIL={TotalAuthFailures} (different key on the two sides?)";
         if (s is { BadFrames: > 0 }) line += $" bad-frames={s.BadFrames}";
         return line;

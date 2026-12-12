@@ -45,11 +45,11 @@ sealed class Rig : IAsyncDisposable
         };
 
     /// <summary>Starts a host on its own relay client (room from the key unless given).</summary>
-    public (TunnelHost Host, RelayClient Relay) Host(TunnelOptions o, string? room = null)
+    public (TunnelHost Host, RelayClient Relay) Host(TunnelOptions o, string? room = null, TimeProvider? time = null)
     {
         var rc = Client(room ?? TunnelHost.RoomFor(o.Key));
         var name = o.ListenAddress.ToString();
-        var h = new TunnelHost(o, rc, m => Log.Enqueue($"{name}: {m}"));
+        var h = new TunnelHost(o, rc, m => Log.Enqueue($"{name}: {m}"), time);
         _runs.Add(h.RunAsync(_cts.Token));
         _owned.Add(rc);
         return (h, rc);

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -18,6 +19,8 @@ public sealed record TunnelOptions(string Key, IPAddress ListenAddress, IPAddres
     public TimeSpan HandshakeRetry { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(30);
     public TimeSpan DialTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    /// <summary>Streams to this port (MWB's message port, 15101: mouse and keyboard) are sent before every other stream's frames.</summary>
+    public int PriorityPort { get; init; } = 15101;
     public TimeSpan ReadyInterval { get; init; } = TimeSpan.FromMilliseconds(250);
 }
 
@@ -32,9 +35,12 @@ public sealed class TunnelSession : IAsyncDisposable
     readonly Func<ReadOnlyMemory<byte>, CancellationToken, Task> _send;
     readonly Action<string> _log;
     readonly CancellationTokenSource _cts = new();
-    // shortcut: unbounded queue, but Data in it is bounded by the credit windows (MaxStreams x Window) and control frames
-    // are at most one per inbound peer frame; switch to a bounded channel if a non-credit producer is ever added.
-    readonly Channel<byte[]> _out = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
+    // shortcut: unbounded queues, but Data in them is bounded by the credit windows (MaxStreams x Window) and control frames
+    // are at most one per inbound peer frame; switch to bounded queues if a non-credit producer is ever added.
+    // Two queues behind one signal: the writer drains _high (PriorityPort streams, Ready) before _low, so input never waits
+    // behind a clipboard transfer. Per-stream order holds because a stream always uses the same queue.
+    readonly ConcurrentQueue<byte[]> _high = new(), _low = new();
+    readonly SemaphoreSlim _items = new(0);
     readonly ConcurrentDictionary<uint, Stream> _streams = new();
     readonly object _openGate = new();
     readonly Task _writer, _ready;
@@ -75,16 +81,16 @@ public sealed class TunnelSession : IAsyncDisposable
 
     // ---- outbound ----
 
-    void Enqueue(byte[] mux)
+    bool IsHigh(byte[] mux, int? port) => mux[0] == (byte)MuxOp.Ready
+        || (port ?? (_streams.TryGetValue(BinaryPrimitives.ReadUInt32BigEndian(mux.AsSpan(1)), out var s) ? s.Port : -1)) == _o.PriorityPort;
+
+    void Enqueue(byte[] mux, int? port = null)
     {
         bool reset = mux[0] == (byte)MuxOp.Reset;
         Interlocked.Increment(ref _queued);
         if (reset) Interlocked.Increment(ref _pendingResets);
-        if (!_out.Writer.TryWrite(mux)) // false only once the session is ending; frames then have nowhere to go
-        {
-            Interlocked.Decrement(ref _queued);
-            if (reset) Interlocked.Decrement(ref _pendingResets);
-        }
+        (IsHigh(mux, port) ? _high : _low).Enqueue(mux);
+        _items.Release();
     }
 
     async Task WriterLoopAsync()
@@ -92,8 +98,10 @@ public sealed class TunnelSession : IAsyncDisposable
         var bucket = new TokenBucket(_o.SendRatePerSecond, _o.SendBurst);
         try
         {
-            await foreach (var p in _out.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
+            while (true)
             {
+                await _items.WaitAsync(_cts.Token).ConfigureAwait(false);
+                if (!_high.TryDequeue(out var p) && !_low.TryDequeue(out p)) continue;
                 Interlocked.Decrement(ref _queued);
                 if (p[0] == (byte)MuxOp.Reset) Interlocked.Decrement(ref _pendingResets);
                 while (!bucket.TryTake()) await Task.Delay(2, _cts.Token).ConfigureAwait(false);
@@ -353,7 +361,7 @@ public sealed class TunnelSession : IAsyncDisposable
     void Abort(Stream s, bool notifyPeer)
     {
         if (!_streams.TryRemove(s.Id, out _)) return;
-        if (notifyPeer) Enqueue(Mux.Reset(s.Id));
+        if (notifyPeer) Enqueue(Mux.Reset(s.Id), s.Port); // s is already out of _streams: pass the port so the Reset cannot overtake its stream's queued Open/Data
         Socket? sock;
         lock (s) { s.Aborted = true; sock = s.Sock; }
         s.Cts.Cancel();
@@ -365,7 +373,6 @@ public sealed class TunnelSession : IAsyncDisposable
     {
         _cts.Cancel();
         foreach (var s in _streams.Values) Abort(s, notifyPeer: false);
-        _out.Writer.TryComplete();
         await _writer.ConfigureAwait(false);
         await _ready.ConfigureAwait(false);
         _sealer.Dispose();

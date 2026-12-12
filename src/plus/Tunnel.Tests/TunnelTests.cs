@@ -210,4 +210,57 @@ public class TunnelTests
         while (got < buf.Length) got += await s.ReceiveAsync(buf.AsMemory(got), SocketFlags.None, cts.Token);
         return buf;
     }
+
+    [Fact]
+    public async Task InputFramesStayFastWhileAMegabyteOfClipboardIsInFlightAndTheClipboardCompletes()
+    {
+        using var clip = new EchoServer(); using var input = new EchoServer();
+        int[] ports = [clip.Port, input.Port];
+        await using var rig = await Rig.StartAsync();
+        // 200 frames/s, so the credit window of clipboard frames in the queue would otherwise delay an input frame by hundreds of ms.
+        var (a, _) = rig.Host(Rig.Options(A, ports) with { SendRatePerSecond = 200, SendBurst = 5, PriorityPort = input.Port });
+        var (b, _) = rig.Host(Rig.Options(B, ports) with { SendRatePerSecond = 200, SendBurst = 5, PriorityPort = input.Port });
+        await Rig.BothReadyAsync(a, b);
+
+        var data = Net.Random(1 << 20, 7);
+        using var c1 = await Net.ConnectAsync(A, clip.Port);
+        using var c2 = await Net.ConnectAsync(A, input.Port);
+        var transfer = Net.EchoAsync(c1, data);
+        await Wait.UntilAsync(() => a.Session!.BytesSent > 100_000, 10000, "clipboard transfer under way");
+        var rtts = new List<double>();
+        var buf = new byte[1];
+        while (!transfer.IsCompleted && rtts.Count < 15)
+        {
+            var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            await c2.SendAsync(new byte[] { 1 });
+            Assert.Equal(1, await c2.ReceiveAsync(buf).WaitAsync(TimeSpan.FromSeconds(5)));
+            rtts.Add(System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+            await Task.Delay(50);
+        }
+        Assert.True(rtts.Count >= 5, "clipboard transfer ended before enough input samples");
+        Assert.True(rtts.Max() < 150, $"input round trip max {rtts.Max():F0} ms: {string.Join(",", rtts.Select(r => (int)r))}");
+        Assert.Equal(data, await transfer.WaitAsync(TimeSpan.FromSeconds(60))); // not starved
+    }
+
+    sealed class ManualClock : TimeProvider
+    {
+        DateTimeOffset _now = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => _now;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _now.Ticks;
+        public void Advance(TimeSpan t) => _now += t;
+    }
+
+    [Fact]
+    public async Task StatusAddsKeyAndRelayHintOnlyAfterThirtySecondsWithoutPeer()
+    {
+        var clock = new ManualClock();
+        await using var rig = await Rig.StartAsync();
+        var (a, _) = rig.Host(Rig.Options(A, [15100]), time: clock);
+        await Wait.UntilAsync(() => a.Status().Contains("relay=Connected"), 5000, "relay connected");
+        clock.Advance(TimeSpan.FromSeconds(29));
+        Assert.DoesNotContain("no peer yet", a.Status());
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Contains("no peer yet: check that both sides use the same key and relay URL", a.Status());
+    }
 }
