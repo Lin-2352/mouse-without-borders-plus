@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Drawing;
 using System.Globalization;
@@ -113,11 +114,17 @@ internal static class Event
                     MousePackage.Md.Y = (e.Y - MachineStuff.primaryScreenBounds.Top) * 65535 / Common.screenHeight;
                 }
 
+                long probeStart = Setting.Values.LatencyProbe ? Stopwatch.GetTimestamp() : 0;
                 Common.SkSend(MousePackage, null, false);
 
-                if (MousePackage.Md.dwFlags is WM.WM_LBUTTONUP or WM.WM_RBUTTONUP)
+                if (InputPacing.IsMouseRelease(MousePackage.Md.dwFlags))
                 {
-                    Thread.Sleep(10);
+                    InputPacing.AfterRelease(Setting.Values.LowLatencyInput, Thread.Sleep);
+                }
+
+                if (probeStart != 0)
+                {
+                    LatencyProbe.Shared.Record(probeStart, Stopwatch.GetTimestamp());
                 }
 
                 NativeMethods.GetCursorPos(ref actualLastPos);
@@ -264,10 +271,16 @@ internal static class Event
                 KeybdPackage.Type = PackageType.Keyboard;
                 KeybdPackage.Kd = e;
                 KeybdPackage.DateTime = Common.GetTick();
+                long probeStart = Setting.Values.LatencyProbe ? Stopwatch.GetTimestamp() : 0;
                 Common.SkSend(KeybdPackage, null, false);
-                if (KeybdPackage.Kd.dwFlags is WM.WM_KEYUP or WM.WM_SYSKEYUP)
+                if (InputPacing.IsKeyRelease(KeybdPackage.Kd.dwFlags))
                 {
-                    Thread.Sleep(10);
+                    InputPacing.AfterRelease(Setting.Values.LowLatencyInput, Thread.Sleep);
+                }
+
+                if (probeStart != 0)
+                {
+                    LatencyProbe.Shared.Record(probeStart, Stopwatch.GetTimestamp());
                 }
             }
         }

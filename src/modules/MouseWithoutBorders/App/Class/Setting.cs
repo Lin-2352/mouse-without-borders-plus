@@ -763,6 +763,34 @@ namespace MouseWithoutBorders.Class
             }
         }
 
+        // Read on the input hook thread: lock-free so a settings save (file write under the lock) cannot stall input.
+        internal bool LowLatencyInput
+        {
+            get => System.Threading.Volatile.Read(ref _properties)?.LowLatencyInput ?? false;
+
+            set
+            {
+                lock (_loadingSettingsLock)
+                {
+                    _properties.LowLatencyInput = value;
+                }
+            }
+        }
+
+        // Read on the input hook thread: lock-free so a settings save (file write under the lock) cannot stall input.
+        internal bool LatencyProbe
+        {
+            get => System.Threading.Volatile.Read(ref _properties)?.LatencyProbe ?? false;
+
+            set
+            {
+                lock (_loadingSettingsLock)
+                {
+                    _properties.LatencyProbe = value;
+                }
+            }
+        }
+
         internal string LastPersonalizeLogonScr
         {
             get

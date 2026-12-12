@@ -17,6 +17,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 using Microsoft.PowerToys.Settings.UI.Library;
@@ -441,6 +442,7 @@ internal static class Common
             else
             {
                 bool done = false;
+                TaskCompletionSource signal = blocking && Setting.Values.LowLatencyInput ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
 
                 try
                 {
@@ -457,6 +459,7 @@ internal static class Common
                         finally
                         {
                             done = true;
+                            _ = signal?.TrySetResult();
                         }
                     };
                     _ = form.BeginInvoke(callback);
@@ -464,16 +467,21 @@ internal static class Common
                 catch (Exception e)
                 {
                     done = true;
+                    _ = signal?.TrySetResult();
                     Logger.Log(e);
                 }
 
-                while (blocking && !done)
+                if (blocking)
                 {
-                    Thread.Sleep(16);
+                    bool pump = currentThreadId == UIThreadID || currentThreadId == InputCallbackThreadID;
 
-                    if (currentThreadId == UIThreadID || currentThreadId == InputCallbackThreadID)
+                    if (signal != null)
                     {
-                        Application.DoEvents();
+                        UiWait.Signalled(signal.Task, pump, Application.DoEvents);
+                    }
+                    else
+                    {
+                        UiWait.Poll(() => done, pump, Thread.Sleep, Application.DoEvents);
                     }
                 }
             }
