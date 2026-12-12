@@ -33,6 +33,8 @@ jobs:
         shell: bash
         env:
           CMAKE_GENERATOR: Ninja
+          # CMake 4.x rejects libopus's old cmake_minimum_required; this env var lets it configure.
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings

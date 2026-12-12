@@ -24,7 +24,7 @@ Upstream snapshot: PowerToys `13ce65c1e76bf32f82c92095f1dbbade47567526`.
 
 ## Build and test
 
-Prerequisites (Windows): .NET SDK (developed on 11.0.100-rc.2; the app targets net11.0-windows, `src/plus` and `bench` follow `src/plus/Directory.Build.props`), Rust (rustup, stable-msvc toolchain), CMake and Ninja on PATH (libopus is built from source; `src/rust/.cargo/config.toml` selects the Ninja generator).
+Prerequisites (Windows): .NET SDK (developed on 11.0.100-rc.2; the app targets net11.0-windows, `src/plus` and `bench` follow `src/plus/Directory.Build.props`), Rust (rustup, stable-msvc toolchain), CMake and Ninja on PATH (libopus is built from source; `src/rust/.cargo/config.toml` selects the Ninja generator). With CMake 4.x, also set `CMAKE_POLICY_VERSION_MINIMUM=3.5` or the libopus configure step fails.
 
 Order matters: build the Rust artifacts first, because `Audio.Tests` (native Opus parity) and `Relay.Tests` (Rust relay server kind) fail loudly when they are missing.
 
