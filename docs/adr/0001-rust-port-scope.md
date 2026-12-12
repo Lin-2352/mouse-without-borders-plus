@@ -26,7 +26,7 @@ Measured on one laptop with loopback and no audio hardware: P/Invoke floor 3.7 n
 
 ### B. Keep native Opus opt-in; keep the Rust relay as an opt-in alternative (recommended)
 - Opus: encode meets both clauses of the rule. Decode and conceal meet the ratio clause only (39 and 37 us, under 50 us, under 1% core), so by the rule alone they do not justify being ported; they ship in the same switch and stay opt-in at no cost to default users.
-- Relay: footprint criterion met by 2.5-10x; throughput clause now met too (1.28x-1.34x of C# after write batching; it was 0.61-0.77x before).
+- Relay: footprint criterion met by 2.5-10x; throughput clause now met too (about 1.26x of C# after write batching; it was 0.61-0.77x before).
 - Default behaviour is unchanged, so risk is limited to users who opt in.
 
 ### C. Make both the default
@@ -45,7 +45,7 @@ Measured on one laptop with loopback and no audio hardware: P/Invoke floor 3.7 n
 |---|---|---|
 | Native Opus (encode) | **Keep, opt-in only** | Passes the rule: first measurement 1.62x including FFI on a loaded machine; the idle-machine, one-session full-job rerun (2026-12-13) gives 1.66x, 164.8 +/- 6.1 us vs 99.1 +/- 2.2 us, so 1.57x at the lower error bound; 65.7 us per 10 ms frame saved, about 0.66% of a core. Stays opt-in until hardware tests confirm audio quality and latency (docs/HARDWARE_TEST.md T3). |
 | Native Opus (decode, conceal) | **Keep, opt-in only** (revert is also defensible, option D) | Fail the cost clause (under 50 us, under 1% core) so they are not justified on speed; they are retained because the switch is per codec instance and removing them saves no maintenance of note. This is a judgement call, not a rule pass. |
-| Rust relay | **Keep as opt-in alternative; do not replace the C# relay yet** | Footprint 7.6x cold start, 7.9x idle RSS, 2.5x loaded RSS; latency equal or better; and after write batching the strict "equal-or-better throughput" clause is met as well (1.28x-1.34x of C# over three interleaved runs; the 0.61-0.77x deficit came from one flush per forwarded frame). Replacing the C# relay still waits for a deployment on a real host; deploying it is outside this plan. |
+| Rust relay | **Keep as opt-in alternative; do not replace the C# relay yet** | Footprint 7.6x cold start, 7.9x idle RSS, 2.5x loaded RSS; latency equal or better; and after write batching the strict "equal-or-better throughput" clause is met as well (1.26x of C# over three interleaved runs at the final code; the 0.61-0.77x deficit came from one flush per forwarded frame). Replacing the C# relay still waits for a deployment on a real host; deploying it is outside this plan. |
 | Frames, crypto, jitter, SocketStuff | **Stay C#** | Predicted no gain: baseline ns 5-306 vs FFI 3.7 ns; far below 50 us / 1%. |
 
 ## Consequences

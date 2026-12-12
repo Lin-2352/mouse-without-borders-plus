@@ -67,7 +67,7 @@ Throughput is bounded by one awaited `SendAsync` at a time in the C# harness cli
 
 ## Rerun 2026-12-13
 
-A one-session full-job rerun and a three-run interleaved relay comparison after write batching are recorded in [docs/RUST_FEASIBILITY.md](../RUST_FEASIBILITY.md) (section "Rerun in one session"). Encode 164.8 us vs 99.1 us (1.66x); relay 58.6k vs 78.6k frames/s (Rust 1.34x). The throughput row in the table above is the pre-batching measurement.
+A one-session full-job rerun and a three-run interleaved relay comparison after write batching are recorded in [docs/RUST_FEASIBILITY.md](../RUST_FEASIBILITY.md) (section "Rerun in one session"). Encode 164.8 us vs 99.1 us (1.66x); relay 55.4k vs 69.5k frames/s (Rust 1.26x, final relay code). The throughput row in the table above is the pre-batching measurement.
 
 ## Caveats
 
