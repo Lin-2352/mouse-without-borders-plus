@@ -28,7 +28,7 @@ public sealed record TunnelOptions(string Key, IPAddress ListenAddress, IPAddres
 /// FrameType.Control frames. Even stream ids belong to the handshake initiator, odd ids to the responder.</summary>
 public sealed class TunnelSession : IAsyncDisposable
 {
-    const int AuthFailLimit = 3, LoggedBadFrames = 20, MaxPendingResets = 256;
+    const int AuthFailLimit = 3, LoggedBadFrames = 20, MaxPendingResets = 256, HighRunLimit = 8;
     readonly TunnelOptions _o;
     readonly FrameSealer _sealer;
     readonly FrameOpener _opener;
@@ -38,7 +38,8 @@ public sealed class TunnelSession : IAsyncDisposable
     // shortcut: unbounded queues, but Data in them is bounded by the credit windows (MaxStreams x Window) and control frames
     // are at most one per inbound peer frame; switch to bounded queues if a non-credit producer is ever added.
     // Two queues behind one signal: the writer drains _high (PriorityPort streams, Ready) before _low, so input never waits
-    // behind a clipboard transfer. Per-stream order holds because a stream always uses the same queue.
+    // behind a clipboard transfer, but after HighRunLimit high frames in a row it sends one waiting _low frame, so steady
+    // input cannot starve clipboard data, Credit or Close. Per-stream order holds because a stream always uses the same queue.
     readonly ConcurrentQueue<byte[]> _high = new(), _low = new();
     readonly SemaphoreSlim _items = new(0);
     readonly ConcurrentDictionary<uint, Stream> _streams = new();
@@ -96,12 +97,17 @@ public sealed class TunnelSession : IAsyncDisposable
     async Task WriterLoopAsync()
     {
         var bucket = new TokenBucket(_o.SendRatePerSecond, _o.SendBurst);
+        int highRun = 0;
         try
         {
             while (true)
             {
                 await _items.WaitAsync(_cts.Token).ConfigureAwait(false);
-                if (!_high.TryDequeue(out var p) && !_low.TryDequeue(out p)) continue;
+                byte[]? p;
+                if (highRun >= HighRunLimit && _low.TryDequeue(out p)) highRun = 0;
+                else if (_high.TryDequeue(out p)) highRun++;
+                else if (_low.TryDequeue(out p)) highRun = 0;
+                else continue;
                 Interlocked.Decrement(ref _queued);
                 if (p[0] == (byte)MuxOp.Reset) Interlocked.Decrement(ref _pendingResets);
                 while (!bucket.TryTake()) await Task.Delay(2, _cts.Token).ConfigureAwait(false);

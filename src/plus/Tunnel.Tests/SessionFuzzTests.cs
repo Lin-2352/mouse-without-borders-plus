@@ -67,6 +67,37 @@ public class SessionFuzzTests
     }
 
     [Fact]
+    public async Task LowPriorityFrameGetsThroughContinuousHighPriorityTraffic()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outbox = Channel.CreateUnbounded<byte[]>();
+        // The first send blocks until the queue holds far more high-priority frames than the writer can send at once
+        // (a link slower than the input traffic); pacing is lifted so a failure reports the count instead of timing out.
+        await using var s = new TunnelSession(Rig.Options("127.0.0.2", [1]) with { ReadyInterval = TimeSpan.Zero, SendRatePerSecond = 1e6, SendBurst = 1e6 }, new HandshakeResult(SaltA, SaltB, true),
+            async (m, ct) => { outbox.Writer.TryWrite(m.ToArray()); await gate.Task.WaitAsync(ct); }, _ => { });
+        var (peerSeal, peerOpen) = TunnelSession.CreateCrypto(Rig.Key, new HandshakeResult(SaltB, SaltA, false));
+        using var _1 = peerSeal; using var _2 = peerOpen;
+
+        for (int i = 0; i < 400; i++)
+        {
+            if (i == 200) s.Process(peerSeal.Seal(FrameType.Control, 0, Mux.Open(0x7FFFFFF1, 2))); // port not offered: Reset, low priority
+            s.Process(peerSeal.Seal(FrameType.Control, 0, Mux.Ready(false)));                     // each answered by Ready(true), high priority
+        }
+        gate.SetResult();
+
+        using var cts = new CancellationTokenSource(10000);
+        for (int sentBefore = 0; ; sentBefore++)
+        {
+            var w = await outbox.Reader.ReadAsync(cts.Token);
+            Assert.Equal(OpenResult.Ok, peerOpen.TryOpen(w, out var f));
+            Assert.True(Mux.TryDecode(f.Payload.Span, out var m));
+            if (m.Op != MuxOp.Reset) continue;
+            Assert.True(sentBefore <= 8, $"Reset waited behind {sentBefore} high-priority frames");
+            return;
+        }
+    }
+
+    [Fact]
     public async Task WrongKeyFaultsAnUnverifiedSession()
     {
         await using var s = new TunnelSession(Rig.Options("127.0.0.2", [1]), new HandshakeResult(SaltA, SaltB, true),
