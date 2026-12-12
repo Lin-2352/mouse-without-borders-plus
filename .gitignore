@@ -4,3 +4,7 @@ x64/
 ARM64/
 .vs/
 *.user
+
+target/
+BenchmarkDotNet.Artifacts/
+*.pdb
