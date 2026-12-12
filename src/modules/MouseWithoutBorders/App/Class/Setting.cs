@@ -791,6 +791,45 @@ namespace MouseWithoutBorders.Class
             }
         }
 
+        internal string AudioRelayExePath
+        {
+            get
+            {
+                lock (_loadingSettingsLock)
+                {
+                    return _properties.AudioRelayExePath?.Value ?? string.Empty;
+                }
+            }
+
+            set
+            {
+                lock (_loadingSettingsLock)
+                {
+                    _properties.AudioRelayExePath = new StringProperty(value ?? string.Empty);
+                }
+            }
+        }
+
+        // Peer/relay/device flags for mwbplus-audio; the launcher rejects --key here.
+        internal string AudioRelayArgs
+        {
+            get
+            {
+                lock (_loadingSettingsLock)
+                {
+                    return _properties.AudioRelayArgs?.Value ?? string.Empty;
+                }
+            }
+
+            set
+            {
+                lock (_loadingSettingsLock)
+                {
+                    _properties.AudioRelayArgs = new StringProperty(value ?? string.Empty);
+                }
+            }
+        }
+
         internal string LastPersonalizeLogonScr
         {
             get

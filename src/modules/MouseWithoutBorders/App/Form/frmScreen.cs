@@ -71,6 +71,11 @@ namespace MouseWithoutBorders
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal System.Windows.Forms.ContextMenuStrip MainMenu { get; set; }
 
+        private AudioRelayLauncher audioRelay;
+        private ToolStripMenuItem menuAudioRelay;
+        private ToolStripMenuItem menuLowLatencyInput;
+        private ToolStripMenuItem menuLatencyProbe;
+
         internal FrmScreen()
         {
             InitializeComponent();
@@ -78,6 +83,7 @@ namespace MouseWithoutBorders
             NotifyIcon.BalloonTipText = Application.ProductName;
             NotifyIcon.BalloonTipTitle = Application.ProductName;
             menuGenDumpFile.Visible = true;
+            AddPlusMenuItems();
 
             Helper.WndProcCounter++;
 
@@ -116,6 +122,7 @@ namespace MouseWithoutBorders
                 helperTimer = null;
             }
 
+            audioRelay?.Stop();
             NotifyIcon.Visible = false;
             NotifyIcon.Dispose();
             if (!Common.RunOnLogonDesktop && !Common.RunOnScrSaverDesktop)
@@ -138,6 +145,8 @@ namespace MouseWithoutBorders
 
             try
             {
+                audioRelay?.Stop(); // the process kills itself below, which would orphan the child
+
                 if (cleanup)
                 {
                     InitAndCleanup.Cleanup();
@@ -1244,6 +1253,101 @@ namespace MouseWithoutBorders
         private void MainMenu_Opening(object sender, CancelEventArgs e)
         {
             UpdateMenu();
+            RefreshPlusMenuItems();
+        }
+
+        // Opt-in extras, only in the tray of the signed-in user's own process: the service-mode desktop process runs as
+        // SYSTEM (wrong environment and audio devices for the relay), and the logon/screen-saver desktops have no tray.
+        private void AddPlusMenuItems()
+        {
+            if (!Common.RunWithNoAdminRight || Common.RunOnLogonDesktop || Common.RunOnScrSaverDesktop)
+            {
+                return;
+            }
+
+            audioRelay = new AudioRelayLauncher(new SystemProcessRunner(), File.Exists, ReadUserVariable);
+            audioRelay.StatusChanged += text => Common.DoSomethingInUIThread(() => OnAudioRelayStatus(text));
+            menuAudioRelay = new ToolStripMenuItem("Audio relay: Start", null, MenuAudioRelay_Click) { ToolTipText = audioRelay.Status };
+            menuLowLatencyInput = new ToolStripMenuItem("Low-latency input", null, MenuLowLatencyInput_Click) { ToolTipText = "Skip the 10 ms pause after each button/key release (LowLatencyInput)." };
+            menuLatencyProbe = new ToolStripMenuItem("Latency probe", null, MenuLatencyProbe_Click) { ToolTipText = "Log input send timings every 30 s (LatencyProbe)." };
+
+            int at = MainMenu.Items.IndexOf(menuAbout);
+            MainMenu.Items.Insert(at, new ToolStripSeparator());
+            MainMenu.Items.Insert(at, menuLatencyProbe);
+            MainMenu.Items.Insert(at, menuLowLatencyInput);
+            MainMenu.Items.Insert(at, menuAudioRelay);
+            RefreshPlusMenuItems();
+        }
+
+        // The user-level variable is read too, so a key set with setx works without restarting Mouse Without Borders.
+        private static string ReadUserVariable(string name)
+        {
+            string value = Environment.GetEnvironmentVariable(name);
+            return string.IsNullOrEmpty(value) ? Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User) : value;
+        }
+
+        // Settings can also change through the settings file, so the check marks are re-read every time the menu opens.
+        private void RefreshPlusMenuItems()
+        {
+            if (audioRelay == null)
+            {
+                return;
+            }
+
+            menuLowLatencyInput.Checked = Setting.Values.LowLatencyInput;
+            menuLatencyProbe.Checked = Setting.Values.LatencyProbe;
+            menuAudioRelay.Text = audioRelay.IsRunning ? "Audio relay: Stop" : "Audio relay: Start";
+            menuAudioRelay.ToolTipText = audioRelay.Status;
+        }
+
+        private void MenuAudioRelay_Click(object sender, EventArgs e)
+        {
+            if (audioRelay.IsRunning)
+            {
+                audioRelay.Stop();
+                return;
+            }
+
+            string exe = AudioRelayLauncher.ResolveExe(Setting.Values.AudioRelayExePath, AppContext.BaseDirectory);
+            string error = audioRelay.Start(exe, Setting.Values.AudioRelayArgs);
+            if (error != null)
+            {
+                Logger.Log(error);
+                Common.ShowToolTip(error, 10000, ToolTipIcon.Warning, forceEvenIfHidingOldUI: true);
+            }
+        }
+
+        private void OnAudioRelayStatus(string text)
+        {
+            RefreshPlusMenuItems();
+
+            if (audioRelay.IsRunning)
+            {
+                SetTrayIconText(text);
+                return;
+            }
+
+            UpdateNotifyIcon();
+            if (text.StartsWith("Audio relay exited", StringComparison.Ordinal))
+            {
+                string detail = audioRelay.LastError == null ? text : text + Environment.NewLine + audioRelay.LastError;
+                Logger.Log(detail);
+                Common.ShowToolTip(detail, 10000, ToolTipIcon.Warning, forceEvenIfHidingOldUI: true);
+            }
+        }
+
+        private void MenuLowLatencyInput_Click(object sender, EventArgs e)
+        {
+            Setting.Values.LowLatencyInput = !Setting.Values.LowLatencyInput;
+            Setting.Values.SaveSettings();
+            RefreshPlusMenuItems();
+        }
+
+        private void MenuLatencyProbe_Click(object sender, EventArgs e)
+        {
+            Setting.Values.LatencyProbe = !Setting.Values.LatencyProbe;
+            Setting.Values.SaveSettings();
+            RefreshPlusMenuItems();
         }
     }
 }

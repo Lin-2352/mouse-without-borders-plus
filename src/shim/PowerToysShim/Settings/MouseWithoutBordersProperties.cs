@@ -92,6 +92,11 @@ namespace Microsoft.PowerToys.Settings.UI.Library
         [JsonConverter(typeof(BoolPropertyJsonConverter))]
         public bool LatencyProbe { get; set; }
 
+        // Tray audio relay (opt-in). The shared key is never stored here: it comes from the MWBPLUS_KEY environment variable.
+        public StringProperty AudioRelayExePath { get; set; }
+
+        public StringProperty AudioRelayArgs { get; set; }
+
         [CmdConfigureIgnoreAttribute]
         public List<string> MachineMatrixString
         {
@@ -200,6 +205,8 @@ namespace Microsoft.PowerToys.Settings.UI.Library
             ShowClipboardAndNetworkStatusMessages = false;
             LowLatencyInput = false;
             LatencyProbe = false;
+            AudioRelayExePath = new StringProperty(string.Empty);
+            AudioRelayArgs = new StringProperty(string.Empty);
             EasyMouse = new IntProperty(1);
             MachineMatrixString = new List<string>();
             DeviceID = new StringProperty(string.Empty);
