@@ -8,3 +8,4 @@ ARM64/
 target/
 BenchmarkDotNet.Artifacts/
 *.pdb
+dist/
